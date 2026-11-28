@@ -23,9 +23,10 @@ QUEUE_SIZE = 256
 HTTP_TIMEOUT = (3, 10)
 HTTP_ATTEMPTS = 3
 RETRY_LATER_SECONDS = 60
+DEVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
-def parse_reading(payload, device_id):
+def parse_reading(payload, default_device):
     reading = json.loads(payload)
     if not isinstance(reading, dict):
         raise ValueError("se esperaba un objeto JSON")
@@ -35,9 +36,13 @@ def parse_reading(payload, device_id):
         raise ValueError("temperatura inválida")
     if type(humidity) not in (int, float) or not 0 <= humidity <= 100:
         raise ValueError("humedad inválida")
+    # Cada sensor se identifica en su mensaje; DEVICE_ID solo es el respaldo.
+    device = reading.get("dispositivo", default_device)
+    if not isinstance(device, str) or not DEVICE_RE.fullmatch(device):
+        raise ValueError("dispositivo inválido")
     return {
         "id": str(uuid.uuid4()),
-        "dispositivo": device_id,
+        "dispositivo": device,
         "capturado_en": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "temperatura": temperature,
         "humedad": humidity,
@@ -184,7 +189,7 @@ def main():
         raise SystemExit("Define una INGEST_URL HTTPS y el INGEST_TOKEN antes de iniciar.")
 
     device_id = os.environ.get("DEVICE_ID", "esp8266-rancho-01")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", device_id):
+    if not DEVICE_RE.fullmatch(device_id):
         raise SystemExit(
             "DEVICE_ID debe tener de 1 a 64 caracteres, empezar con una letra o número "
             "y usar solo letras ASCII, números, punto, guion o guion bajo."

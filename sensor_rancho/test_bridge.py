@@ -116,12 +116,28 @@ class BridgeTest(unittest.TestCase):
         for reading_id, item in stored.items():
             self.assertEqual(uuid.UUID(reading_id).version, 4)
             self.assertEqual(set(item), {"id", "capturado_en", "dispositivo", "temperatura", "humedad"})
-            self.assertEqual(item["dispositivo"], "sensor-de-prueba")
+            self.assertEqual(item["dispositivo"], "sensor-en-mqtt")
             self.assertTrue(item["capturado_en"].endswith("Z"))
         self.assertEqual(attempts[0], attempts[1])
         counts = Counter(reading_id for reading_id, _ in attempts)
         self.assertEqual(counts.pop(attempts[0][0]), 2)
         self.assertEqual(list(counts.values()), [1] * (len(expected_temperatures) - 1))
+
+    def test_dispositivo_viene_del_mensaje_y_device_id_es_solo_respaldo(self):
+        def payload(**campos):
+            cuerpo = {"temperatura": 20.5, "humedad": 50}
+            cuerpo.update(campos)
+            return json.dumps(cuerpo).encode()
+
+        self.assertEqual(
+            bridge.parse_reading(payload(dispositivo="esp8266-rancho-02"), "respaldo")["dispositivo"],
+            "esp8266-rancho-02",
+        )
+        self.assertEqual(bridge.parse_reading(payload(), "respaldo")["dispositivo"], "respaldo")
+        for invalido in ("x y", "", "a" * 65, "-malo", "ñandú", 123, None):
+            with self.subTest(dispositivo=invalido):
+                with self.assertRaises(ValueError):
+                    bridge.parse_reading(payload(dispositivo=invalido), "respaldo")
 
     def test_cola_llena_descarta_la_mas_antigua(self):
         received = queue.Queue(maxsize=2)

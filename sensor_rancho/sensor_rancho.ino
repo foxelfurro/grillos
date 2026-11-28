@@ -24,7 +24,7 @@ const char* MQTT_USER     = "";               // déjalo vacío si el broker no 
 const char* MQTT_PASSWORD = "";
 const char* MQTT_TOPIC    = "rancho/sensores";
 
-const char* DISPOSITIVO   = "esp8266-rancho-01";   // letras, números, punto, guion o guion bajo
+char DISPOSITIVO[sizeof("rancho-000000000000")];
 
 
 constexpr uint32_t INTERVALO_SENSORES = 2000;
@@ -66,7 +66,12 @@ uint32_t secuencia = 0;
 uint32_t ultimoSensor = 0;
 uint32_t ultimaEvaluacion = 0;
 uint32_t ultimaPublicacion = 0;
+constexpr uint32_t INTERVALO_REINTENTO_WIFI = 30000;
 uint32_t ultimoIntentoWifi = 0;
+#if defined(ESP8266)
+WiFiEventHandler eventoDesconexionWifi;
+volatile uint8_t motivoDesconexionWifi = 0;
+#endif
 uint32_t ultimoIntentoMqtt = 0;
 bool wifiAnterior = false;
 bool mqttAnterior = false;
@@ -162,25 +167,34 @@ void evaluarActuadores() {
 }
 
 void atenderRed(uint32_t ahora) {
+#if defined(ESP8266)
+  if (motivoDesconexionWifi != 0) {
+    const unsigned motivo = motivoDesconexionWifi;
+    motivoDesconexionWifi = 0;
+    registrar("RED", "motivo de desconexión WiFi=%u", motivo);
+  }
+#endif
   const bool wifiActivo = WiFi.status() == WL_CONNECTED;
   const bool mqttActivo = wifiActivo && mqtt.connected();
+  if (wifiActivo) ultimoIntentoWifi = ahora;
   if (wifiActivo != wifiAnterior) {
     wifiAnterior = wifiActivo;
     if (wifiActivo) {
       const IPAddress ip = WiFi.localIP();
-      registrar("RED", "WiFi conectado; IP=%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+      registrar("RED", "WiFi conectado; IP=%u.%u.%u.%u RSSI=%ld dBm", ip[0], ip[1], ip[2], ip[3], static_cast<long>(WiFi.RSSI()));
     } else {
       registrar("RED", "WiFi desconectado");
     }
   }
   if (mqttActivo != mqttAnterior) {
     mqttAnterior = mqttActivo;
+    if (mqttActivo) ultimaPublicacion = ahora - INTERVALO_MQTT;
     registrar("RED", "MQTT %s", mqttActivo ? "conectado" : "desconectado");
   }
   if (!wifiActivo) {
     if (intentoMqttEnCurso || mqtt.connected()) mqtt.disconnect(true);
     intentoMqttEnCurso = false;
-    if (ahora - ultimoIntentoWifi >= INTERVALO_RECONEXION) {
+    if (ahora - ultimoIntentoWifi >= INTERVALO_REINTENTO_WIFI) {
       ultimoIntentoWifi = ahora;
       registrar("RED", "iniciando WiFi");
       WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -231,12 +245,28 @@ void setup() {
   dht.begin();
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(false);
+  WiFi.setAutoReconnect(true);
+#if defined(ESP8266)
+  eventoDesconexionWifi = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& evento) {
+    motivoDesconexionWifi = evento.reason;
+  });
+#endif
   IPAddress direccion;
   if (direccion.fromString(MQTT_HOST)) {
     mqtt.setServer(direccion, MQTT_PORT);
   } else {
     mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  }
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(DISPOSITIVO, sizeof(DISPOSITIVO), "rancho-%02x%02x%02x%02x%02x%02x",
+           static_cast<unsigned>(mac[0]), static_cast<unsigned>(mac[1]),
+           static_cast<unsigned>(mac[2]), static_cast<unsigned>(mac[3]),
+           static_cast<unsigned>(mac[4]), static_cast<unsigned>(mac[5]));
+  if (strcmp(DISPOSITIVO, "rancho-68c63af62eb1") == 0) {
+    strcpy(DISPOSITIVO, "esp8266-rancho-02");
+  } else if (strcmp(DISPOSITIVO, "rancho-ecfabc58dd5e") == 0) {
+    strcpy(DISPOSITIVO, "esp8266-rancho-03");
   }
   mqtt.setClientId(DISPOSITIVO);
   if (MQTT_USER[0] != '\0') mqtt.setCredentials(MQTT_USER, MQTT_PASSWORD);
@@ -245,7 +275,7 @@ void setup() {
   // Desfase de 100 ms para medir la reacción aunque los intervalos sean múltiplos.
   ultimaEvaluacion = ahora - INTERVALO_LOCAL / 2;
   ultimaPublicacion = ahora;
-  ultimoIntentoWifi = ahora - INTERVALO_RECONEXION;
+  ultimoIntentoWifi = ahora - INTERVALO_REINTENTO_WIFI;
   ultimoIntentoMqtt = ahora - INTERVALO_RECONEXION;
 }
 

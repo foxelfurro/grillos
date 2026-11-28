@@ -2,8 +2,10 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import sqlite3
+import subprocess
 import threading
 import uuid
 from contextlib import closing
@@ -52,6 +54,24 @@ def post_reading(opener, url, token, payload):
             raise URLError(f"Respuesta HTTP {response.status}")
 
 
+def wait_for_clock(stopping):
+    logging.info("Esperando que se sincronice el reloj por NTP.")
+    while not stopping.is_set():
+        try:
+            status = subprocess.run(
+                ["timedatectl", "show", "--property=NTPSynchronized"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise SystemExit(f"No se pudo verificar la sincronización NTP con timedatectl: {error}")
+        if status.stdout.strip() == "NTPSynchronized=yes":
+            return
+        stopping.wait(5)
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     url = os.environ.get("INGEST_URL", "")
@@ -68,6 +88,11 @@ def main():
         raise SystemExit("Define una INGEST_URL HTTPS y el INGEST_TOKEN antes de iniciar.")
 
     device_id = os.environ.get("DEVICE_ID", "esp8266-rancho-01")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", device_id):
+        raise SystemExit(
+            "DEVICE_ID debe tener de 1 a 64 caracteres, empezar con una letra o número "
+            "y usar solo letras ASCII, números, punto, guion o guion bajo."
+        )
     topic = os.environ.get("MQTT_TOPIC", "rancho/sensores")
     outbox = Path(os.environ["OUTBOX_PATH"])
     opener = build_opener(NoRedirect)
@@ -91,7 +116,7 @@ def main():
         logging.info("Suscrito a %s", topic)
 
     def on_message(client, userdata, message):
-        if stopping.is_set():
+        if stopping.is_set() or message.retain:
             return
         try:
             reading = parse_reading(message.payload, device_id)
@@ -111,6 +136,10 @@ def main():
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    wait_for_clock(stopping)
+    if stopping.is_set():
+        return
+
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.username_pw_set(os.environ["MQTT_USER"], os.environ["MQTT_PASSWORD"])
     client.on_connect = on_connect
@@ -138,6 +167,12 @@ def main():
                     post_reading(opener, url, token, payload)
                 except HTTPError as error:
                     with error:
+                        if error.code in (400, 413):
+                            with database:
+                                database.execute("DELETE FROM outbox WHERE id = ?", (reading_id,))
+                            logging.warning("Lectura %s descartada por HTTP %s", reading_id, error.code)
+                            delay = 2
+                            continue
                         logging.warning("Render devolvió HTTP %s; reintento en %s s", error.code, delay)
                 except (URLError, OSError) as error:
                     logging.warning("Error de envío (%s); reintento en %s s", type(error).__name__, delay)

@@ -1,16 +1,7 @@
 /*
- * Sensor del rancho: publica valores fijos de temperatura y humedad por MQTT
- * en "rancho/sensores" cada 10 segundos.
- *
- * Compila para ESP32 y para ESP8266 (Arduino IDE o PlatformIO).
- *
- * Librerías (Arduino IDE > Library Manager):
- *   - PubSubClient            (Nick O'Leary)
- *
- * Mensaje que publica (JSON):
- *   {"dispositivo":"esp8266-rancho-01","temperatura":28.5,"humedad":65.0}
- *
- * El id (UUID) y la fecha UTC los añade el puente de la Raspberry Pi.
+ * Temperatura y humedad por DHT11. MQ135 por A0. Relé y buzzer simulados.
+ * MQTT incluye una secuencia y millis() del ESP para rastrear cada muestra.
+ * El puente asigna su propio UUID y la fecha UTC para la API.
  */
 
 #if defined(ESP8266)
@@ -18,7 +9,10 @@
 #else
   #include <WiFi.h>
 #endif
-#include <PubSubClient.h>
+#include <AsyncMqttClient.h>
+#include <DHT.h>
+#include <stdarg.h>
+#include <string.h>
 
 // ---------- Configuración: cambia estos valores ----------
 const char* WIFI_SSID     = "TU_RED_WIFI";
@@ -33,86 +27,246 @@ const char* MQTT_TOPIC    = "rancho/sensores";
 const char* DISPOSITIVO   = "esp8266-rancho-01";   // letras, números, punto, guion o guion bajo
 
 
-const unsigned long INTERVALO_MS = 10000;     // una lectura cada 10 s
+constexpr uint32_t INTERVALO_SENSORES = 2000;
+constexpr uint32_t INTERVALO_LOCAL = 200;
+constexpr uint32_t INTERVALO_MQTT = 10000;
+constexpr uint32_t INTERVALO_RECONEXION = 5000;
+constexpr uint32_t LIMITE_REACCION_MS = 1000;
+constexpr float TEMP_MAX = 30.0f;
+constexpr float HUM_MAX = 70.0f;
+constexpr float TEMP_HISTERESIS = 1.5f;
+constexpr float HUM_HISTERESIS = 5.0f;
 // ----------------------------------------------------------
 
-WiFiClient wifiClient;
-PubSubClient mqtt(wifiClient);
+#if defined(ESP8266)
+constexpr uint8_t PIN_DHT = D4;  // D4 de NodeMCU corresponde a GPIO2.
+#else
+constexpr uint8_t PIN_DHT = 4;
+#endif
+DHT dht(PIN_DHT, DHT11);
+bool lecturaDhtValida = false;
 
-unsigned long ultimaLectura = 0;
-unsigned long ultimoIntentoMqtt = 0;
+constexpr int MQ135_MAXIMO = 965;
 
-void conectarWifi() {
-  if (WiFi.status() == WL_CONNECTED) return;
+struct Telemetria {
+  uint32_t id;
+  uint32_t capturado_en;
+  float temperatura;
+  float humedad;
+  unsigned int mq135;
+};
 
-  Serial.printf("Conectando a WiFi %s", WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+void escribirBuffer(const Telemetria& lectura);
+Telemetria copiarBuffer();
+void registrarAlarma(const char* actuador, const Telemetria& lectura);
 
-  unsigned long inicio = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 20000) {
-    delay(500);
-    Serial.print(".");
-  }
+Telemetria buffer_telemetria;
+AsyncMqttClient mqtt;
+uint32_t secuencia = 0;
+uint32_t ultimoSensor = 0;
+uint32_t ultimaEvaluacion = 0;
+uint32_t ultimaPublicacion = 0;
+uint32_t ultimoIntentoWifi = 0;
+uint32_t ultimoIntentoMqtt = 0;
+bool wifiAnterior = false;
+bool mqttAnterior = false;
+bool intentoMqttEnCurso = false;
+bool temperaturaAlta = false;
+bool humedadAlta = false;
+bool ventilador = false;
+bool buzzer = false;
+uint32_t ultimaMuestraLocal = 0;
 
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("\nWiFi conectado. IP: %s\n", WiFi.localIP().toString().c_str());
-  } else {
-    Serial.println("\nSin WiFi; se reintenta en el siguiente ciclo.");
+char salidaSerial[768];
+size_t bytesSerial = 0;
+
+void registrar(const char* etiqueta, const char* formato, ...) {
+  const size_t libre = sizeof(salidaSerial) - bytesSerial;
+  char* destino = salidaSerial + bytesSerial;
+  const int prefijo = snprintf(destino, libre, "[%lu ms] [%s] ", millis(), etiqueta);
+  if (prefijo < 0 || static_cast<size_t>(prefijo) >= libre) return;
+  va_list args;
+  va_start(args, formato);
+  const int cuerpo = vsnprintf(destino + prefijo, libre - prefijo, formato, args);
+  va_end(args);
+  if (cuerpo >= 0 && static_cast<size_t>(cuerpo) < libre - prefijo - 1) {
+    bytesSerial += prefijo + cuerpo;
+    salidaSerial[bytesSerial++] = '\n';
   }
 }
 
-// Intenta conectar al broker como máximo una vez cada 5 s, sin bloquear el loop.
-void conectarMqtt() {
-  if (mqtt.connected() || WiFi.status() != WL_CONNECTED) return;
-  if (millis() - ultimoIntentoMqtt < 5000 && ultimoIntentoMqtt != 0) return;
-  ultimoIntentoMqtt = millis();
+void enviarRegistrosSerial() {
+  const int disponible = Serial.availableForWrite();
+  if (disponible <= 0 || bytesSerial == 0) return;
+  const size_t capacidad = static_cast<size_t>(disponible);
+  const size_t cantidad = bytesSerial < capacidad ? bytesSerial : capacidad;
+  const size_t escritos = Serial.write(reinterpret_cast<const uint8_t*>(salidaSerial), cantidad);
+  bytesSerial -= escritos;
+  memmove(salidaSerial, salidaSerial + escritos, bytesSerial);
+}
 
-  Serial.print("Conectando al broker MQTT... ");
-  bool ok = (strlen(MQTT_USER) > 0)
-              ? mqtt.connect(DISPOSITIVO, MQTT_USER, MQTT_PASSWORD)
-              : mqtt.connect(DISPOSITIVO);
+// Sección crítica cooperativa: solo loop() accede al buffer. Las ISR y las
+// funciones de red no lo tocan. La asignación y la copia no ceden el control.
+void escribirBuffer(const Telemetria& lectura) {
+  buffer_telemetria = lectura;
+}
 
-  if (ok) {
-    Serial.println("conectado.");
-  } else {
-    Serial.printf("falló (estado %d).\n", mqtt.state());
+Telemetria copiarBuffer() {
+  return buffer_telemetria;
+}
+
+void leerSensores(uint32_t ahora) {
+  const float humedad = dht.readHumidity();
+  const float temperatura = dht.readTemperature();
+  lecturaDhtValida = !isnan(humedad) && !isnan(temperatura);
+  if (!lecturaDhtValida) {
+    registrar("SENSOR", "DHT11: error de lectura");
+    return;
+  }
+
+  const unsigned int mq135 = static_cast<unsigned int>(constrain(analogRead(A0), 0, MQ135_MAXIMO));
+  const Telemetria lectura = {++secuencia, ahora, temperatura, humedad, mq135};
+  escribirBuffer(lectura);
+  registrar("SENSOR", "id=%lu t=%.1f h=%.1f mq135=%u",
+            static_cast<unsigned long>(lectura.id), lectura.temperatura,
+            lectura.humedad, lectura.mq135);
+}
+
+bool aplicarHisteresis(float valor, float maximo, float margen, bool alta) {
+  return alta ? valor > maximo - margen : valor >= maximo;
+}
+
+void registrarAlarma(const char* actuador, const Telemetria& lectura) {
+  const uint32_t latencia = millis() - lectura.capturado_en;
+  registrar("ALARMA", "%s ON id=%lu latencia=%lu ms <1000=%s",
+            actuador, static_cast<unsigned long>(lectura.id), static_cast<unsigned long>(latencia),
+            latencia < LIMITE_REACCION_MS ? "SI" : "NO");
+}
+
+// Consumidor local: actualiza los estados simulados sin consultar la red.
+void evaluarActuadores() {
+  const Telemetria lectura = copiarBuffer();
+  temperaturaAlta = aplicarHisteresis(lectura.temperatura, TEMP_MAX, TEMP_HISTERESIS, temperaturaAlta);
+  humedadAlta = aplicarHisteresis(lectura.humedad, HUM_MAX, HUM_HISTERESIS, humedadAlta);
+  const bool ventiladorAnterior = ventilador;
+  const bool buzzerAnterior = buzzer;
+  ventilador = temperaturaAlta;
+  buzzer = temperaturaAlta || humedadAlta;
+  if (ventilador && !ventiladorAnterior) registrarAlarma("ventilador", lectura);
+  if (buzzer && !buzzerAnterior) registrarAlarma("buzzer", lectura);
+  if (lectura.id != ultimaMuestraLocal) {
+    ultimaMuestraLocal = lectura.id;
+    registrar("LOCAL", "id=%lu ventilador=%s buzzer=%s", static_cast<unsigned long>(lectura.id),
+              ventilador ? "ON" : "OFF", buzzer ? "ON" : "OFF");
   }
 }
 
+void atenderRed(uint32_t ahora) {
+  const bool wifiActivo = WiFi.status() == WL_CONNECTED;
+  const bool mqttActivo = wifiActivo && mqtt.connected();
+  if (wifiActivo != wifiAnterior) {
+    wifiAnterior = wifiActivo;
+    if (wifiActivo) {
+      const IPAddress ip = WiFi.localIP();
+      registrar("RED", "WiFi conectado; IP=%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]);
+    } else {
+      registrar("RED", "WiFi desconectado");
+    }
+  }
+  if (mqttActivo != mqttAnterior) {
+    mqttAnterior = mqttActivo;
+    registrar("RED", "MQTT %s", mqttActivo ? "conectado" : "desconectado");
+  }
+  if (!wifiActivo) {
+    if (intentoMqttEnCurso || mqtt.connected()) mqtt.disconnect(true);
+    intentoMqttEnCurso = false;
+    if (ahora - ultimoIntentoWifi >= INTERVALO_RECONEXION) {
+      ultimoIntentoWifi = ahora;
+      registrar("RED", "iniciando WiFi");
+      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    }
+    return;
+  }
+  if (mqttActivo) {
+    intentoMqttEnCurso = false;
+    return;
+  }
+  if (ahora - ultimoIntentoMqtt < INTERVALO_RECONEXION) return;
+  if (intentoMqttEnCurso) {
+    mqtt.disconnect(true);
+    intentoMqttEnCurso = false;
+    registrar("RED", "intento MQTT sin conexión; se reintentará");
+    return;
+  }
+  ultimoIntentoMqtt = ahora;
+  intentoMqttEnCurso = true;
+  registrar("RED", "iniciando MQTT");
+  mqtt.connect();
+}
+
+// Transmisor: serializa una sola copia. MQTT despacha por eventos de AsyncTCP.
 void publicarLectura() {
-  const float temperatura = 28.5f;
-  const float humedad = 65.0f;
+  if (!lecturaDhtValida) return;
+  if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
+    registrar("RED", "publicación omitida; MQTT sin conexión");
+    return;
+  }
+  const Telemetria lectura = copiarBuffer();
+  char mensaje[224];
+  const int longitud = snprintf(mensaje, sizeof(mensaje),
+    "{\"dispositivo\":\"%s\",\"temperatura\":%.1f,\"humedad\":%.1f,\"mq135\":%u,\"id\":%lu,\"capturado_en\":%lu}",
+    DISPOSITIVO, lectura.temperatura, lectura.humedad, lectura.mq135,
+    static_cast<unsigned long>(lectura.id), static_cast<unsigned long>(lectura.capturado_en));
 
-  char mensaje[128];
-  snprintf(mensaje, sizeof(mensaje),
-           "{\"dispositivo\":\"%s\",\"temperatura\":%.1f,\"humedad\":%.1f}",
-           DISPOSITIVO, temperatura, humedad);
-
-  if (mqtt.publish(MQTT_TOPIC, mensaje)) {
-    Serial.printf("Publicado en %s: %s\n", MQTT_TOPIC, mensaje);
+  if (longitud > 0 && static_cast<size_t>(longitud) < sizeof(mensaje) &&
+      mqtt.publish(MQTT_TOPIC, 0, false, mensaje, longitud)) {
+    registrar("RED", "MQTT encolado %s", mensaje);
   } else {
-    Serial.println("No se pudo publicar (sin conexión al broker).");
+    registrar("RED", "MQTT rechazó id=%lu", static_cast<unsigned long>(lectura.id));
   }
 }
 
 void setup() {
   Serial.begin(115200);
-  delay(200);
-
-  mqtt.setServer(MQTT_HOST, MQTT_PORT);
-  conectarWifi();
+  dht.begin();
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(false);
+  IPAddress direccion;
+  if (direccion.fromString(MQTT_HOST)) {
+    mqtt.setServer(direccion, MQTT_PORT);
+  } else {
+    mqtt.setServer(MQTT_HOST, MQTT_PORT);
+  }
+  mqtt.setClientId(DISPOSITIVO);
+  if (MQTT_USER[0] != '\0') mqtt.setCredentials(MQTT_USER, MQTT_PASSWORD);
+  const uint32_t ahora = millis();
+  ultimoSensor = ahora - INTERVALO_SENSORES;
+  // Desfase de 100 ms para medir la reacción aunque los intervalos sean múltiplos.
+  ultimaEvaluacion = ahora - INTERVALO_LOCAL / 2;
+  ultimaPublicacion = ahora;
+  ultimoIntentoWifi = ahora - INTERVALO_RECONEXION;
+  ultimoIntentoMqtt = ahora - INTERVALO_RECONEXION;
 }
 
 void loop() {
-  conectarWifi();
-  conectarMqtt();
-  mqtt.loop();
-
-  if (millis() - ultimaLectura >= INTERVALO_MS) {
-    ultimaLectura = millis();
-    if (mqtt.connected()) {
-      publicarLectura();
-    }
+  const uint32_t ahora = millis();
+  if (ahora - ultimoSensor >= INTERVALO_SENSORES) {
+    ultimoSensor = ahora;
+    leerSensores(ahora);
+  }
+  if (ahora - ultimaEvaluacion >= INTERVALO_LOCAL) {
+    ultimaEvaluacion = ahora;
+    evaluarActuadores();
+  }
+  atenderRed(ahora);
+  if (ahora - ultimaPublicacion >= INTERVALO_MQTT) {
+    ultimaPublicacion = ahora;
+    publicarLectura();
+  }
+  enviarRegistrosSerial();
+  const uint32_t duracion = millis() - ahora;
+  if (duracion > 50) {
+    registrar("LOCAL", "iteración lenta: %lu ms", static_cast<unsigned long>(duracion));
   }
 }

@@ -2,25 +2,27 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import signal
 import sqlite3
 import subprocess
 import threading
+import time
 import uuid
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import paho.mqtt.client as mqtt
+import requests
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
+QUEUE_SIZE = 256
+HTTP_TIMEOUT = (3, 10)
+HTTP_ATTEMPTS = 3
+RETRY_LATER_SECONDS = 60
 
 
 def parse_reading(payload, device_id):
@@ -42,16 +44,110 @@ def parse_reading(payload, device_id):
     }
 
 
-def post_reading(opener, url, token, payload):
-    request = Request(
-        url,
-        data=payload.encode(),
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-        method="POST",
-    )
-    with opener.open(request, timeout=15) as response:
-        if not 200 <= response.status < 300:
-            raise URLError(f"Respuesta HTTP {response.status}")
+def enqueue_reading(received, message, device_id):
+    # Productor MQTT: valida y encola. Queue protege su sección crítica.
+    if message.retain:
+        return
+    try:
+        reading = parse_reading(message.payload, device_id)
+    except (ValueError, OverflowError, RecursionError) as error:
+        logging.warning("Lectura MQTT descartada: %s", error)
+        return
+
+    try:
+        received.put_nowait(reading)
+    except queue.Full:
+        # Un solo productor. Si el consumidor ya hizo sitio, puede estar vacía.
+        try:
+            oldest = received.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            received.task_done()
+            logging.warning("Cola llena; se descartó la lectura más antigua %s", oldest["id"])
+        received.put_nowait(reading)
+    logging.info("MQTT recibió %s; cola=%d", reading["id"], received.qsize())
+
+
+def persist_readings(outbox, received, producer_done):
+    # El consumidor local escribe en SQLite aunque HTTPS esté esperando respuesta.
+    with closing(sqlite3.connect(outbox)) as database:
+        while not producer_done.is_set() or not received.empty():
+            try:
+                reading = received.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            try:
+                with database:
+                    database.execute(
+                        "INSERT INTO outbox (id, payload) VALUES (?, ?)",
+                        (reading["id"], json.dumps(reading, allow_nan=False)),
+                    )
+            finally:
+                received.task_done()
+
+
+def deliver_reading(session, url, reading_id, payload, stopping):
+    # El transmisor reutiliza el mismo cuerpo y UUID en todos los intentos.
+    for attempt in range(1, HTTP_ATTEMPTS + 1):
+        if stopping.is_set():
+            return False
+        try:
+            with session.post(
+                url, data=payload.encode(), timeout=HTTP_TIMEOUT, allow_redirects=False, stream=True,
+            ) as response:
+                status = response.status_code
+            if 200 <= status < 300:
+                logging.info("POST HTTP %d; lectura %s entregada", status, reading_id)
+                return True
+            if status in (400, 413):
+                logging.warning("Lectura %s descartada por HTTP %d", reading_id, status)
+                return True
+            failure = f"HTTP {status}"
+        except requests.RequestException as error:
+            failure = type(error).__name__
+        if attempt < HTTP_ATTEMPTS:
+            delay = 2 ** attempt
+            logging.warning("POST %s: %s; reintento %d en %d s", reading_id, failure, attempt + 1, delay)
+            if stopping.wait(delay):
+                return False
+        else:
+            logging.error("POST %s: %s; queda en SQLite para otro ciclo", reading_id, failure)
+    return False
+
+
+def transmit_readings(outbox, url, token, stopping):
+    def bearer_auth(request):
+        request.headers["Authorization"] = f"Bearer {token}"
+        return request
+
+    with closing(sqlite3.connect(outbox)) as database, requests.Session() as session:
+        session.auth = bearer_auth
+        session.headers["Content-Type"] = "application/json"
+        # Los plazos son temporales. El esquema de la cola en disco sigue igual.
+        database.execute("CREATE TEMP TABLE retry_schedule (id TEXT PRIMARY KEY, ready_at REAL NOT NULL)")
+        while not stopping.is_set():
+            row = database.execute(
+                """SELECT outbox.id, outbox.payload FROM outbox
+                   LEFT JOIN retry_schedule ON retry_schedule.id = outbox.id
+                   WHERE retry_schedule.ready_at IS NULL OR retry_schedule.ready_at <= ?
+                   ORDER BY outbox.rowid LIMIT 1""",
+                (time.monotonic(),),
+            ).fetchone()
+            if row is None:
+                stopping.wait(1)
+                continue
+            reading_id, payload = row
+            finished = deliver_reading(session, url, reading_id, payload, stopping)
+            with database:
+                if finished:
+                    database.execute("DELETE FROM outbox WHERE id = ?", (reading_id,))
+                    database.execute("DELETE FROM retry_schedule WHERE id = ?", (reading_id,))
+                elif not stopping.is_set():
+                    database.execute(
+                        "INSERT OR REPLACE INTO retry_schedule (id, ready_at) VALUES (?, ?)",
+                        (reading_id, time.monotonic() + RETRY_LATER_SECONDS),
+                    )
 
 
 def wait_for_clock(stopping):
@@ -73,7 +169,7 @@ def wait_for_clock(stopping):
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s %(message)s")
     url = os.environ.get("INGEST_URL", "")
     token = os.environ.get("INGEST_TOKEN", "")
     endpoint = urlsplit(url)
@@ -95,13 +191,21 @@ def main():
         )
     topic = os.environ.get("MQTT_TOPIC", "rancho/sensores")
     outbox = Path(os.environ["OUTBOX_PATH"])
-    opener = build_opener(NoRedirect)
+    received = queue.Queue(maxsize=QUEUE_SIZE)
     stopping = threading.Event()
-    pending = threading.Event()
+    producer_done = threading.Event()
+    worker_failed = threading.Event()
 
     def stop(signum, frame):
         stopping.set()
-        pending.set()
+
+    def run_worker(target, *args):
+        try:
+            target(*args)
+        except Exception:
+            logging.exception("Falló el trabajador %s", target.__name__)
+            worker_failed.set()
+            stopping.set()
 
     def on_connect(client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
@@ -116,23 +220,8 @@ def main():
         logging.info("Suscrito a %s", topic)
 
     def on_message(client, userdata, message):
-        if stopping.is_set() or message.retain:
-            return
-        try:
-            reading = parse_reading(message.payload, device_id)
-        except (ValueError, OverflowError) as error:
-            logging.warning("Lectura MQTT descartada: %s", error)
-            return
-        try:
-            with closing(sqlite3.connect(outbox)) as database, database:
-                database.execute(
-                    "INSERT INTO outbox (id, payload) VALUES (?, ?)",
-                    (reading["id"], json.dumps(reading, allow_nan=False)),
-                )
-        except sqlite3.Error:
-            logging.exception("No se pudo guardar la lectura MQTT en la cola local")
-            return
-        pending.set()
+        if not stopping.is_set():
+            enqueue_reading(received, message, device_id)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -149,44 +238,32 @@ def main():
     client.connect_async(os.environ.get("MQTT_HOST", "192.168.100.62"),
                          int(os.environ.get("MQTT_PORT", "1883")), keepalive=30)
 
-    with closing(sqlite3.connect(outbox)) as database:
-        with database:
-            database.execute("PRAGMA journal_mode=WAL")
-            database.execute("CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+    with closing(sqlite3.connect(outbox)) as database, database:
+        database.execute("PRAGMA journal_mode=WAL")
+        database.execute("CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+
+    writer = threading.Thread(
+        name="sqlite", target=run_worker, args=(persist_readings, outbox, received, producer_done),
+    )
+    transmitter = threading.Thread(
+        name="https", target=run_worker, args=(transmit_readings, outbox, url, token, stopping),
+    )
+    writer.start()
+    transmitter.start()
+    try:
         client.loop_start()
-        delay = 2
+        stopping.wait()
+    finally:
+        stopping.set()
         try:
-            while not stopping.is_set():
-                pending.clear()
-                row = database.execute("SELECT id, payload FROM outbox ORDER BY rowid LIMIT 1").fetchone()
-                if row is None:
-                    pending.wait(timeout=5)
-                    continue
-                reading_id, payload = row
-                try:
-                    post_reading(opener, url, token, payload)
-                except HTTPError as error:
-                    with error:
-                        if error.code in (400, 413):
-                            with database:
-                                database.execute("DELETE FROM outbox WHERE id = ?", (reading_id,))
-                            logging.warning("Lectura %s descartada por HTTP %s", reading_id, error.code)
-                            delay = 2
-                            continue
-                        logging.warning("Render devolvió HTTP %s; reintento en %s s", error.code, delay)
-                except (URLError, OSError) as error:
-                    logging.warning("Error de envío (%s); reintento en %s s", type(error).__name__, delay)
-                else:
-                    with database:
-                        database.execute("DELETE FROM outbox WHERE id = ?", (reading_id,))
-                    logging.info("Lectura entregada: %s", reading_id)
-                    delay = 2
-                    continue
-                stopping.wait(delay)
-                delay = min(60, delay * 2)
-        finally:
             client.disconnect()
+        finally:
             client.loop_stop()
+            producer_done.set()
+            writer.join()
+            transmitter.join()
+    if worker_failed.is_set():
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

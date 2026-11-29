@@ -5,7 +5,7 @@ const express = require('express');
 
 const { crearVerificadorToken, requerirToken } = require('./auth');
 const { validarLectura } = require('./validacion');
-const { insertarLectura, ultimaLectura, listarHistorial } = require('./lecturas');
+const { insertarLectura, ultimaLectura, listarHistorial, ultimasPorDispositivo } = require('./lecturas');
 
 // Una lectura válida ocupa unos 200 bytes; 1 KB deja margen de sobra.
 const TAMANO_MAX_CUERPO = '1kb';
@@ -67,6 +67,10 @@ function crearApp({ db, ingestToken }) {
 
   app.get('/api/lecturas', async (req, res) => {
     res.json(await listarHistorial(db));
+  });
+
+  app.get('/api/dispositivos/ultimas', async (req, res) => {
+    res.json(await ultimasPorDispositivo(db));
   });
 
   // Panel estático: index.html, app.js y styles.css.

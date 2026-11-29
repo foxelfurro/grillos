@@ -67,6 +67,7 @@ Reglas de validación: `id` es un UUID; `dispositivo` tiene de 1 a 64 caracteres
 Otros endpoints (públicos, para la demo):
 
 - `GET /api/lecturas/ultima`: la lectura más reciente, o `null` si no hay datos.
+- `GET /api/dispositivos/ultimas`: arreglo con la última lectura de cada dispositivo, ordenado por nombre, o `[]` si no hay datos. Por dispositivo se elige el mayor `capturado_en` y se desempata por `id` descendente. Cada lectura incluye `sin_datos_recientes`, que se activa cuando han pasado más de 60 segundos desde la captura según el reloj de PostgreSQL.
 - `GET /api/lecturas`: las 20 más recientes, ordenadas por `capturado_en` descendente y luego por `id`. Devuelve `[]` si no hay datos.
 - `GET /health`: `200` si la base responde; `503` si no.
 

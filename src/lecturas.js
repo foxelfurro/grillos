@@ -49,4 +49,31 @@ async function listarHistorial(db) {
   return rows;
 }
 
-module.exports = { insertarLectura, ultimaLectura, listarHistorial, LIMITE_HISTORIAL };
+/** Busca el primer registro de cada dispositivo y salta al siguiente nombre. */
+async function ultimasPorDispositivo(db) {
+  const { rows } = await db.query(
+    `WITH RECURSIVE ultimas AS (
+       (SELECT ${COLUMNAS}
+          FROM lecturas
+         ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
+         LIMIT 1)
+       UNION ALL
+       SELECT siguiente.*
+         FROM ultimas anterior
+         CROSS JOIN LATERAL (
+           SELECT ${COLUMNAS}
+             FROM lecturas
+            WHERE dispositivo COLLATE "C" > anterior.dispositivo COLLATE "C"
+            ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
+            LIMIT 1
+         ) siguiente
+     )
+     SELECT ${COLUMNAS},
+            capturado_en < statement_timestamp() - INTERVAL '60 seconds' AS sin_datos_recientes
+       FROM ultimas
+      ORDER BY dispositivo COLLATE "C"`
+  );
+  return rows;
+}
+
+module.exports = { insertarLectura, ultimaLectura, listarHistorial, ultimasPorDispositivo, LIMITE_HISTORIAL };

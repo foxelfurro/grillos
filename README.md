@@ -10,6 +10,16 @@ ESP8266 --MQTT (rancho/sensores, cada 10 s)--> Raspberry Pi (puente) --HTTPS POS
                                                   Panel en / (consulta cada 10 s)
 ```
 
+## Compilar el firmware ESP8266
+
+1. Clona este repositorio y abre `sensor_rancho/sensor_rancho.ino` en Arduino IDE.
+2. Agrega `https://arduino.esp8266.com/stable/package_esp8266com_index.json` a las URLs adicionales del gestor de placas en las preferencias de Arduino IDE. Instala el núcleo **ESP8266 by ESP8266 Community** y selecciona **NodeMCU 1.0 (ESP-12E Module)**. La compilación se verificó con el núcleo 3.1.2. [Guía oficial de instalación](https://arduino-esp8266.readthedocs.io/en/latest/installing.html)
+3. Instala las bibliotecas **AsyncMqttClient** (0.9.0), **ESPAsyncTCP** (2.0.0), **DHT sensor library** de Adafruit (1.4.7) y su dependencia **Adafruit Unified Sensor**.
+4. En `sensor_rancho/`, copia `configuracion.ejemplo.h` a `configuracion.h` y configura el SSID, la contraseña Wi‑Fi y el host del broker MQTT. El archivo local está excluido de Git. Usa la misma configuración de red para las tres placas si comparten broker.
+5. Selecciona el puerto de la placa y pulsa **Verificar** para compilar o **Subir** para grabarla.
+
+El mismo sketch asigna automáticamente los nombres `esp8266-rancho-01`, `esp8266-rancho-02` y `esp8266-rancho-03` a las tres placas registradas por su MAC. Otras placas usan `rancho-<MAC>`. El cableado de los sensores actuales es DHT11 en **D4 (GPIO2)** y MQ135 en **A0**.
+
 ## Estructura
 
 ```

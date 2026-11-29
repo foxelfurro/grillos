@@ -14,15 +14,11 @@
 #include <stdarg.h>
 #include <string.h>
 
-// ---------- Configuración: cambia estos valores ----------
-const char* WIFI_SSID     = "TU_RED_WIFI";
-const char* WIFI_PASSWORD = "TU_CONTRASEÑA_WIFI";
-
-const char* MQTT_HOST     = "192.0.2.1";   // IP de la Raspberry Pi (broker Mosquitto)
-const uint16_t MQTT_PORT  = 1883;
-const char* MQTT_USER     = "";               // déjalo vacío si el broker no pide usuario
-const char* MQTT_PASSWORD = "";
-const char* MQTT_TOPIC    = "rancho/sensores";
+#if __has_include("configuracion.h")
+  #include "configuracion.h"
+#else
+  #error "Copia configuracion.ejemplo.h a configuracion.h y completa los datos de red."
+#endif
 
 char DISPOSITIVO[sizeof("rancho-000000000000")];
 
@@ -263,7 +259,9 @@ void setup() {
            static_cast<unsigned>(mac[0]), static_cast<unsigned>(mac[1]),
            static_cast<unsigned>(mac[2]), static_cast<unsigned>(mac[3]),
            static_cast<unsigned>(mac[4]), static_cast<unsigned>(mac[5]));
-  if (strcmp(DISPOSITIVO, "rancho-68c63af62eb1") == 0) {
+  if (strcmp(DISPOSITIVO, "rancho-083a8dd42473") == 0) {
+    strcpy(DISPOSITIVO, "esp8266-rancho-01");
+  } else if (strcmp(DISPOSITIVO, "rancho-68c63af62eb1") == 0) {
     strcpy(DISPOSITIVO, "esp8266-rancho-02");
   } else if (strcmp(DISPOSITIVO, "rancho-ecfabc58dd5e") == 0) {
     strcpy(DISPOSITIVO, "esp8266-rancho-03");

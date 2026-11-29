@@ -24,6 +24,19 @@ HTTP_TIMEOUT = (3, 10)
 HTTP_ATTEMPTS = 3
 RETRY_LATER_SECONDS = 60
 DEVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MQ135_MAXIMO = 1023
+
+
+def parse_mq135(reading, device):
+    if "mq135" not in reading:
+        return None
+    value = reading["mq135"]
+    if type(value) is int and 0 <= value <= MQ135_MAXIMO:
+        return value
+    # Un valor inválido no debe costar la lectura de temperatura y humedad:
+    # el servidor la rechazaría entera, así que solo se omite este campo.
+    logging.warning("mq135 de %s descartado: tipo %s o fuera de rango", device, type(value).__name__)
+    return None
 
 
 def parse_reading(payload, default_device):
@@ -40,13 +53,17 @@ def parse_reading(payload, default_device):
     device = reading.get("dispositivo", default_device)
     if not isinstance(device, str) or not DEVICE_RE.fullmatch(device):
         raise ValueError("dispositivo inválido")
-    return {
+    parsed = {
         "id": str(uuid.uuid4()),
         "dispositivo": device,
         "capturado_en": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "temperatura": temperature,
         "humedad": humidity,
     }
+    mq135 = parse_mq135(reading, device)
+    if mq135 is not None:
+        parsed["mq135"] = mq135
+    return parsed
 
 
 def enqueue_reading(received, message, device_id):

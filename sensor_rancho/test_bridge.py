@@ -29,6 +29,7 @@ def mensaje(temperatura, retenido=False):
             "dispositivo": "sensor-en-mqtt",
             "temperatura": temperatura,
             "humedad": 65,
+            "mq135": 300 + int(temperatura),
         }).encode(),
     )
 
@@ -115,7 +116,8 @@ class BridgeTest(unittest.TestCase):
         )
         for reading_id, item in stored.items():
             self.assertEqual(uuid.UUID(reading_id).version, 4)
-            self.assertEqual(set(item), {"id", "capturado_en", "dispositivo", "temperatura", "humedad"})
+            self.assertEqual(set(item), {"id", "capturado_en", "dispositivo", "temperatura", "humedad", "mq135"})
+            self.assertEqual(item["mq135"], 300 + item["temperatura"])
             self.assertEqual(item["dispositivo"], "sensor-en-mqtt")
             self.assertTrue(item["capturado_en"].endswith("Z"))
         self.assertEqual(attempts[0], attempts[1])
@@ -138,6 +140,24 @@ class BridgeTest(unittest.TestCase):
             with self.subTest(dispositivo=invalido):
                 with self.assertRaises(ValueError):
                     bridge.parse_reading(payload(dispositivo=invalido), "respaldo")
+
+    def test_mq135_se_envia_si_es_valido_y_se_omite_si_no(self):
+        def payload(**campos):
+            cuerpo = {"dispositivo": "esp8266-rancho-01", "temperatura": 20.5, "humedad": 50}
+            cuerpo.update(campos)
+            return json.dumps(cuerpo).encode()
+
+        for valor in (0, 389, 1023):
+            self.assertEqual(bridge.parse_reading(payload(mq135=valor), "x")["mq135"], valor)
+        # Un mensaje sin el campo sigue siendo válido.
+        self.assertNotIn("mq135", bridge.parse_reading(payload(), "x"))
+        # Un valor inválido se omite, pero la lectura sigue su camino.
+        for invalido in ("389", 12.5, True, -1, 1024, None, [1]):
+            with self.subTest(mq135=invalido):
+                with self.assertLogs(level="WARNING"):
+                    lectura = bridge.parse_reading(payload(mq135=invalido), "x")
+                self.assertNotIn("mq135", lectura)
+                self.assertEqual(lectura["temperatura"], 20.5)
 
     def test_cola_llena_descarta_la_mas_antigua(self):
         received = queue.Queue(maxsize=2)

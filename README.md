@@ -62,7 +62,7 @@ Authorization: Bearer <valor de INGEST_TOKEN>
 | `401` | Falta el token o no coincide. |
 | `413` | El cuerpo supera 1 KB. |
 
-Reglas de validación: `id` es un UUID; `dispositivo` tiene de 1 a 64 caracteres (letras, números, `.`, `-`, `_`); `capturado_en` es una fecha ISO 8601 en UTC terminada en `Z`; `temperatura` es un número finito; `humedad` es un número entre 0 y 100.
+Reglas de validación: `id` es un UUID; `dispositivo` tiene de 1 a 64 caracteres (letras, números, `.`, `-`, `_`); `capturado_en` es una fecha ISO 8601 en UTC terminada en `Z`; `temperatura` es un número finito; `humedad` es un número entre 0 y 100; `mq135` es opcional y, si se envía, debe ser un entero entre 0 y 1023 (si no, se guarda como `null`).
 
 Otros endpoints (públicos, para la demo):
 
@@ -170,7 +170,7 @@ El servicio de Node elimina las lecturas que llevan más de 168 horas en la base
 
 ## Decisiones de diseño
 
-- **Campos extra:** el cuerpo que envía el puente debe tener exactamente los cinco campos del contrato. Un campo adicional devuelve `400`, para detectar pronto una configuración equivocada del puente.
+- **Campos extra:** el cuerpo que envía el puente debe tener los cinco campos del contrato y, opcionalmente, `mq135`. Cualquier otro campo devuelve `400`, para detectar pronto una configuración equivocada del puente.
 - **Duplicados con contenido distinto:** si llega un UUID que ya existe con otros valores, se responde `200` y se conserva la primera versión, tal como pide el contrato.
 - **Tamaño del cuerpo:** un cuerpo demasiado grande devuelve `413` y no `400`, que es el código HTTP estándar para ese caso.
 - **Migraciones:** se ejecutan al arrancar el servidor, en una transacción y con un bloqueo de transacción, compatible con el link *pooled* de Neon.

@@ -94,6 +94,37 @@ describe('POST /api/lecturas: escritura válida', () => {
     assert.deepEqual(codigos, [200, 200, 200, 200, 201]);
     assert.equal(await contarFilas(), 1);
   });
+
+  it('guarda mq135 cuando viene y lo devuelve en la API', async () => {
+    const lectura = lecturaValida({ mq135: 389 });
+    const res = await postLectura({ body: lectura });
+    assert.equal(res.status, 201);
+
+    const { rows } = await env.pool.query('SELECT mq135 FROM lecturas WHERE id = $1', [lectura.id]);
+    assert.equal(rows[0].mq135, 389);
+
+    const ultima = await (await fetch(`${env.baseUrl}/api/lecturas/ultima`)).json();
+    assert.equal(ultima.mq135, 389);
+  });
+
+  it('sin mq135 la lectura se guarda con mq135 nulo', async () => {
+    const lectura = lecturaValida();
+    assert.equal((await postLectura({ body: lectura })).status, 201);
+
+    const { rows } = await env.pool.query('SELECT mq135 FROM lecturas WHERE id = $1', [lectura.id]);
+    assert.equal(rows[0].mq135, null);
+
+    const ultima = await (await fetch(`${env.baseUrl}/api/lecturas/ultima`)).json();
+    assert.equal(ultima.mq135, null);
+  });
+
+  it('acepta los extremos 0 y 1023 de mq135', async () => {
+    for (const valor of [0, 1023]) {
+      const res = await postLectura({ body: lecturaValida({ mq135: valor }) });
+      assert.equal(res.status, 201, `mq135=${valor}`);
+    }
+    assert.equal(await contarFilas(), 2);
+  });
 });
 
 describe('POST /api/lecturas: autenticación', () => {
@@ -160,6 +191,11 @@ describe('POST /api/lecturas: cuerpo inválido', () => {
     ['humedad mayor que 100', lecturaValida({ humedad: 101 })],
     ['humedad negativa', lecturaValida({ humedad: -0.1 })],
     ['humedad como texto', lecturaValida({ humedad: '65' })],
+    ['mq135 como texto', lecturaValida({ mq135: '400' })],
+    ['mq135 decimal', lecturaValida({ mq135: 12.5 })],
+    ['mq135 negativo', lecturaValida({ mq135: -1 })],
+    ['mq135 mayor que 1023', lecturaValida({ mq135: 1024 })],
+    ['mq135 nulo', lecturaValida({ mq135: null })],
     ['campo no permitido', lecturaValida({ rssi: -60 })],
     ['cuerpo es un arreglo', []],
     ['cuerpo es null', null],

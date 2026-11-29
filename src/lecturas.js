@@ -1,7 +1,7 @@
 'use strict';
 
 // Columnas que se devuelven al panel y a los consumidores de la API.
-const COLUMNAS = 'id, dispositivo, capturado_en, recibido_en, temperatura, humedad';
+const COLUMNAS = 'id, dispositivo, capturado_en, recibido_en, temperatura, humedad, mq135';
 const LIMITE_HISTORIAL = 20;
 
 /**
@@ -11,10 +11,17 @@ const LIMITE_HISTORIAL = 20;
  */
 async function insertarLectura(db, lectura) {
   const { rowCount } = await db.query(
-    `INSERT INTO lecturas (id, dispositivo, capturado_en, temperatura, humedad)
-     VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO lecturas (id, dispositivo, capturado_en, temperatura, humedad, mq135)
+     VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT (id) DO NOTHING`,
-    [lectura.id, lectura.dispositivo, lectura.capturado_en, lectura.temperatura, lectura.humedad]
+    [
+      lectura.id,
+      lectura.dispositivo,
+      lectura.capturado_en,
+      lectura.temperatura,
+      lectura.humedad,
+      lectura.mq135 ?? null,
+    ]
   );
   return { creada: rowCount === 1 };
 }

@@ -8,8 +8,10 @@ const PATRON_FECHA_UTC = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}(\.\d{1,6})?
 
 const ANIO_MINIMO = 2020;
 const ANIO_MAXIMO = 2100;
+// La entrada analógica del ESP8266 es de 10 bits.
+const MQ135_MAXIMO = 1023;
 
-const CAMPOS_PERMITIDOS = ['id', 'dispositivo', 'capturado_en', 'temperatura', 'humedad'];
+const CAMPOS_PERMITIDOS = ['id', 'dispositivo', 'capturado_en', 'temperatura', 'humedad', 'mq135'];
 
 function esFechaUtcValida(texto) {
   const m = PATRON_FECHA_UTC.exec(texto);
@@ -40,7 +42,7 @@ function validarLectura(cuerpo) {
     errores.push(`Campos no permitidos: ${extra.join(', ')}.`);
   }
 
-  const { id, dispositivo, capturado_en: capturadoEn, temperatura, humedad } = cuerpo;
+  const { id, dispositivo, capturado_en: capturadoEn, temperatura, humedad, mq135 } = cuerpo;
 
   if (typeof id !== 'string' || !PATRON_UUID.test(id)) {
     errores.push('id debe ser un UUID válido.');
@@ -62,13 +64,18 @@ function validarLectura(cuerpo) {
     errores.push('humedad debe ser un número entre 0 y 100.');
   }
 
+  // Opcional: o no viene, o es un entero válido (null no se acepta).
+  if (mq135 !== undefined && (!Number.isInteger(mq135) || mq135 < 0 || mq135 > MQ135_MAXIMO)) {
+    errores.push(`mq135 es opcional; si se envía debe ser un entero entre 0 y ${MQ135_MAXIMO}.`);
+  }
+
   if (errores.length > 0) {
     return { ok: false, errores };
   }
 
   return {
     ok: true,
-    valor: { id, dispositivo, capturado_en: capturadoEn, temperatura, humedad },
+    valor: { id, dispositivo, capturado_en: capturadoEn, temperatura, humedad, mq135: mq135 ?? null },
   };
 }
 

@@ -7,11 +7,9 @@
   var el = {
     conexion: document.getElementById('conexion'),
     alerta: document.getElementById('alerta'),
-    temperatura: document.getElementById('temperatura'),
-    humedad: document.getElementById('humedad'),
+    dispositivos: document.getElementById('dispositivos'),
+    plantillaDispositivo: document.getElementById('plantilla-dispositivo'),
     espera: document.getElementById('espera'),
-    dispositivo: document.getElementById('dispositivo'),
-    fecha: document.getElementById('fecha'),
     historial: document.getElementById('historial'),
     historialVacio: document.getElementById('historial-vacio')
   };
@@ -24,8 +22,10 @@
     return Number.isNaN(fecha.getTime()) ? String(iso) : formatoFecha.format(fecha);
   }
 
-  function numeroOGuion(valor) {
-    return typeof valor === 'number' && Number.isFinite(valor) ? formatoNumero.format(valor) : '—';
+  function numeroOGuion(valor, unidad) {
+    return typeof valor === 'number' && Number.isFinite(valor)
+      ? formatoNumero.format(valor) + (unidad || '')
+      : '—';
   }
 
   function consultarJSON(url) {
@@ -50,21 +50,22 @@
     el.alerta.textContent = '';
   }
 
-  function pintarUltima(ultima) {
-    if (!ultima) {
-      el.temperatura.textContent = '—';
-      el.humedad.textContent = '—';
-      el.dispositivo.textContent = '—';
-      el.fecha.textContent = '—';
-      el.espera.hidden = false;
-      return;
-    }
-
-    el.temperatura.textContent = numeroOGuion(ultima.temperatura) + ' °C';
-    el.humedad.textContent = numeroOGuion(ultima.humedad) + ' %';
-    el.dispositivo.textContent = ultima.dispositivo || '—';
-    el.fecha.textContent = formatearFecha(ultima.capturado_en);
-    el.espera.hidden = true;
+  function pintarDispositivos(lecturas) {
+    var tarjetas = document.createDocumentFragment();
+    lecturas.forEach(function (lectura) {
+      var tarjeta = el.plantillaDispositivo.content.cloneNode(true);
+      tarjeta.querySelector('.dispositivo').textContent = lectura.dispositivo;
+      tarjeta.querySelector('.temperatura').textContent = numeroOGuion(lectura.temperatura, ' °C');
+      tarjeta.querySelector('.humedad').textContent = numeroOGuion(lectura.humedad, ' %');
+      tarjeta.querySelector('.mq135').textContent = numeroOGuion(lectura.mq135);
+      tarjeta.querySelector('.sin-datos-recientes').hidden = !lectura.sin_datos_recientes;
+      var fecha = tarjeta.querySelector('.fecha');
+      fecha.dateTime = lectura.capturado_en;
+      fecha.textContent = formatearFecha(lectura.capturado_en);
+      tarjetas.appendChild(tarjeta);
+    });
+    el.dispositivos.replaceChildren(tarjetas);
+    el.espera.hidden = lecturas.length > 0;
   }
 
   function pintarHistorial(lecturas) {
@@ -77,7 +78,8 @@
         formatearFecha(lectura.capturado_en),
         lectura.dispositivo,
         numeroOGuion(lectura.temperatura),
-        numeroOGuion(lectura.humedad)
+        numeroOGuion(lectura.humedad),
+        numeroOGuion(lectura.mq135)
       ].forEach(function (texto) {
         var celda = document.createElement('td');
         celda.textContent = texto;
@@ -91,14 +93,14 @@
 
   function actualizar() {
     return Promise.all([
-      consultarJSON('/api/lecturas/ultima'),
+      consultarJSON('/api/dispositivos/ultimas'),
       consultarJSON('/api/lecturas')
     ])
       .then(function (resultados) {
-        var ultima = resultados[0];
+        var dispositivos = Array.isArray(resultados[0]) ? resultados[0] : [];
         var historial = Array.isArray(resultados[1]) ? resultados[1] : [];
 
-        pintarUltima(ultima);
+        pintarDispositivos(dispositivos);
         pintarHistorial(historial);
         ocultarError();
         el.conexion.textContent = 'Actualizado ' + new Date().toLocaleTimeString(LOCALE);

@@ -15,39 +15,41 @@
 
     <div id="alerta" class="alerta" role="alert" hidden></div>
 
-    <section class="tarjetas" aria-live="polite">
-      <article class="tarjeta">
-        <h2>Temperatura</h2>
-        <p id="temperatura" class="valor">—</p>
-      </article>
-      <article class="tarjeta">
-        <h2>Humedad</h2>
-        <p id="humedad" class="valor">—</p>
-      </article>
+    <section aria-labelledby="titulo-dispositivos" aria-live="polite">
+      <h2 id="titulo-dispositivos">Lecturas por dispositivo</h2>
+      <div id="dispositivos" class="tarjetas"></div>
+      <p id="espera" class="espera" hidden>Esperando las primeras lecturas…</p>
     </section>
 
-    <p id="espera" class="espera" hidden>Esperando la primera lectura del sensor…</p>
+    <template id="plantilla-dispositivo">
+      <article class="tarjeta">
+        <h3 class="dispositivo"></h3>
+        <p class="sin-datos-recientes" hidden>Sin datos recientes</p>
+        <dl class="mediciones">
+          <div><dt>Temperatura</dt><dd class="valor temperatura"></dd></div>
+          <div><dt>Humedad</dt><dd class="valor humedad"></dd></div>
+          <div><dt>MQ135</dt><dd class="valor mq135"></dd></div>
+        </dl>
+        <p class="detalle">Última lectura <time class="fecha"></time></p>
+      </article>
+    </template>
 
-    <dl class="detalle">
-      <dt>Dispositivo</dt>
-      <dd id="dispositivo">—</dd>
-      <dt>Fecha de la última lectura</dt>
-      <dd id="fecha">—</dd>
-    </dl>
-
-    <section>
-      <h2>Últimas lecturas</h2>
-      <table class="historial">
-        <thead>
-          <tr>
-            <th scope="col">Captura</th>
-            <th scope="col">Dispositivo</th>
-            <th scope="col">Temperatura (°C)</th>
-            <th scope="col">Humedad (%)</th>
-          </tr>
-        </thead>
-        <tbody id="historial"></tbody>
-      </table>
+    <section class="seccion-historial">
+      <h2 id="titulo-historial">Últimas lecturas</h2>
+      <div class="tabla-desplazable" role="region" aria-labelledby="titulo-historial" tabindex="0">
+        <table class="historial">
+          <thead>
+            <tr>
+              <th scope="col">Captura</th>
+              <th scope="col">Dispositivo</th>
+              <th scope="col">Temperatura (°C)</th>
+              <th scope="col">Humedad (%)</th>
+              <th scope="col">MQ135</th>
+            </tr>
+          </thead>
+          <tbody id="historial"></tbody>
+        </table>
+      </div>
       <p id="historial-vacio" class="espera" hidden>Sin lecturas todavía.</p>
     </section>
   </main>

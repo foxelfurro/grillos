@@ -49,7 +49,7 @@ h2 { font-size: 1rem; font-weight: 600; color: var(--secundario); margin: 0 0 0.
 
 .tarjetas {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 1rem;
 }
 
@@ -60,8 +60,19 @@ h2 { font-size: 1rem; font-weight: 600; color: var(--secundario); margin: 0 0 0.
   padding: 1.25rem;
 }
 
+.dispositivo { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+
+.mediciones {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(max-content, 1fr));
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.mediciones dt { color: var(--secundario); font-size: 0.875rem; }
+
 .valor {
-  font-size: 2.5rem;
+  font-size: 1.125rem;
   font-weight: 700;
   margin: 0;
   color: var(--acento);
@@ -75,13 +86,21 @@ h2 { font-size: 1rem; font-weight: 600; color: var(--secundario); margin: 0 0 0.
 }
 
 .detalle {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.35rem 1rem;
-  margin: 1.25rem 0 1.5rem;
+  color: var(--secundario);
+  font-size: 0.875rem;
+  margin: 0;
 }
-.detalle dt { color: var(--secundario); }
-.detalle dd { margin: 0; font-weight: 500; }
+.detalle time { display: block; color: var(--texto); }
+
+.sin-datos-recientes {
+  color: #825016;
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin: 0.35rem 0 0;
+}
+
+.seccion-historial { margin-top: 1.5rem; }
+.tabla-desplazable { overflow-x: auto; }
 
 .historial {
   width: 100%;
@@ -99,9 +118,9 @@ h2 { font-size: 1rem; font-weight: 600; color: var(--secundario); margin: 0 0 0.
   border-bottom: 1px solid var(--borde);
 }
 .historial th { color: var(--secundario); font-weight: 600; font-size: 0.85rem; }
+.historial td:nth-child(2) { overflow-wrap: anywhere; }
 .historial tr:last-child td { border-bottom: none; }
 
 @media (max-width: 480px) {
-  .valor { font-size: 2rem; }
   .historial th, .historial td { padding: 0.4rem; font-size: 0.85rem; }
 }

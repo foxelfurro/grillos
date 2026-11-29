@@ -312,6 +312,59 @@ describe('GET /api/lecturas/ultima y /api/lecturas', () => {
   });
 });
 
+describe('GET /api/dispositivos/ultimas', () => {
+  async function consultarUltimas() {
+    const res = await fetch(`${env.baseUrl}/api/dispositivos/ultimas`);
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
+  it('responde [] cuando todavía no hay datos', async () => {
+    assert.deepEqual(await consultarUltimas(), []);
+  });
+
+  it('devuelve la lectura de un dispositivo con MQ135 nulo', async () => {
+    const lectura = lecturaValida({ capturado_en: new Date().toISOString() });
+    assert.equal((await postLectura({ body: lectura })).status, 201);
+    const ultimas = await consultarUltimas();
+    assert.equal(ultimas.length, 1);
+    assert.deepEqual(ultimas[0], {
+      ...lectura,
+      recibido_en: ultimas[0].recibido_en,
+      mq135: null,
+      sin_datos_recientes: false,
+    });
+    assert.match(ultimas[0].recibido_en, /^\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it('incluye dispositivos fuera del historial de 20 lecturas y ordena por nombre', async () => {
+    const antigua = lecturaValida({ dispositivo: 'rancho-a1b2c3d4e5f6', mq135: 0 });
+    assert.equal((await postLectura({ body: antigua })).status, 201);
+    await env.pool.query(
+      `INSERT INTO lecturas (id, dispositivo, capturado_en, temperatura, humedad, mq135)
+       SELECT gen_random_uuid(), 'esp8266-rancho-0' || (1 + n % 2),
+              '2026-11-18T00:00:00Z'::timestamptz + n * interval '1 second', n, 50, 965
+         FROM generate_series(1, 24) n`
+    );
+
+    const ultimas = await consultarUltimas();
+    assert.deepEqual(ultimas.map(({ dispositivo, temperatura, mq135 }) => [dispositivo, temperatura, mq135]), [
+      ['esp8266-rancho-01', 24, 965],
+      ['esp8266-rancho-02', 23, 965],
+      [antigua.dispositivo, antigua.temperatura, 0],
+    ]);
+    assert.equal(ultimas[2].sin_datos_recientes, true);
+  });
+
+  it('desempata por id descendente dentro del mismo dispositivo', async () => {
+    const mayor = lecturaValida({ id: '00000000-0000-4000-8000-000000000002' });
+    const menor = { ...mayor, id: '00000000-0000-4000-8000-000000000001' };
+    assert.equal((await postLectura({ body: mayor })).status, 201);
+    assert.equal((await postLectura({ body: menor })).status, 201);
+    assert.deepEqual((await consultarUltimas()).map((lectura) => lectura.id), [mayor.id]);
+  });
+});
+
 describe('Página principal', () => {
   it('sirve el panel con los elementos que muestran la lectura', async () => {
     const res = await fetch(`${env.baseUrl}/`);
@@ -319,10 +372,12 @@ describe('Página principal', () => {
     assert.match(res.headers.get('content-type'), /text\/html/);
 
     const html = await res.text();
-    for (const id of ['temperatura', 'humedad', 'dispositivo', 'fecha', 'historial', 'espera', 'alerta']) {
+    for (const id of ['dispositivos', 'plantilla-dispositivo', 'historial', 'espera', 'alerta', 'conexion']) {
       assert.match(html, new RegExp(`id="${id}"`), `falta el elemento #${id}`);
     }
     assert.match(html, /src="\/app\.js"/);
+    assert.match(html, /aria-live="polite"/);
+    assert.match(html, /<th scope="col">MQ135<\/th>/);
 
     const js = await (await fetch(`${env.baseUrl}/app.js`)).text();
     assert.match(js, /INTERVALO_MS = 10000/);

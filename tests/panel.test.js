@@ -50,7 +50,8 @@ function abrirPanel(baseUrl, { acelerar = false } = {}) {
   ventana.eval(APP_JS);
 
   const $ = (id) => ventana.document.getElementById(id);
-  return { ventana, $, retrasos, cerrar: () => ventana.close() };
+  const tarjetas = () => [...$('dispositivos').querySelectorAll('.tarjeta')];
+  return { ventana, $, tarjetas, retrasos, cerrar: () => ventana.close() };
 }
 
 async function esperarHasta(condicion, { tiempo = 4000, descripcion = 'condición' } = {}) {
@@ -74,18 +75,20 @@ async function enviarLectura(lectura) {
 
 describe('Panel: visualización de lecturas', () => {
   it('muestra la lectura de ejemplo, el dispositivo, la fecha y el historial', async () => {
-    await enviarLectura(lecturaValida());
+    await enviarLectura(lecturaValida({ mq135: 300 }));
 
     const panel = abrirPanel(env.baseUrl);
     try {
-      await esperarHasta(() => panel.$('temperatura').textContent !== '—', {
+      await esperarHasta(() => panel.tarjetas().length === 1, {
         descripcion: 'la temperatura se muestra',
       });
 
-      assert.equal(panel.$('temperatura').textContent, '28.5 °C');
-      assert.equal(panel.$('humedad').textContent, '65 %');
-      assert.equal(panel.$('dispositivo').textContent, 'esp8266-rancho-01');
-      assert.match(panel.$('fecha').textContent, /2026/);
+      const [tarjeta] = panel.tarjetas();
+      assert.equal(tarjeta.querySelector('.temperatura').textContent, '28.5 °C');
+      assert.equal(tarjeta.querySelector('.humedad').textContent, '65 %');
+      assert.equal(tarjeta.querySelector('.dispositivo').textContent, 'esp8266-rancho-01');
+      assert.equal(tarjeta.querySelector('.mq135').textContent, '300');
+      assert.equal(tarjeta.querySelector('time').dateTime, '2026-11-17T21:30:00.000Z');
       assert.equal(panel.$('espera').hidden, true);
       assert.equal(panel.$('alerta').hidden, true);
       assert.match(panel.$('conexion').textContent, /^Actualizado/);
@@ -96,6 +99,7 @@ describe('Panel: visualización de lecturas', () => {
       assert.equal(celdas[1], 'esp8266-rancho-01');
       assert.equal(celdas[2], '28.5');
       assert.equal(celdas[3], '65');
+      assert.equal(celdas[4], '300');
       assert.equal(panel.$('historial-vacio').hidden, true);
     } finally {
       panel.cerrar();
@@ -121,11 +125,42 @@ describe('Panel: visualización de lecturas', () => {
 
       await enviarLectura(lecturaValida({ temperatura: 31.2, humedad: 58 }));
 
-      await esperarHasta(() => panel.$('temperatura').textContent === '31.2 °C', {
+      await esperarHasta(() => panel.tarjetas()[0]?.querySelector('.temperatura').textContent === '31.2 °C', {
         descripcion: 'aparece la lectura nueva en un ciclo de actualización',
       });
-      assert.equal(panel.$('humedad').textContent, '58 %');
+      assert.equal(panel.tarjetas()[0].querySelector('.humedad').textContent, '58 %');
       assert.equal(panel.$('espera').hidden, true);
+    } finally {
+      panel.cerrar();
+    }
+  });
+
+  it('mantiene el orden al actualizar tarjetas y muestra antigüedad y MQ135 nulo', async () => {
+    const recien = new Date();
+    const dispositivos = ['esp8266-rancho-01', 'esp8266-rancho-02', 'rancho-a1b2c3d4e5f6'];
+    await enviarLectura(lecturaValida({ dispositivo: dispositivos[2] }));
+    await enviarLectura(lecturaValida({ dispositivo: dispositivos[1], capturado_en: recien.toISOString(), mq135: 0 }));
+    await enviarLectura(lecturaValida({ dispositivo: dispositivos[0], capturado_en: recien.toISOString(), mq135: 150 }));
+    const panel = abrirPanel(env.baseUrl, { acelerar: true });
+    try {
+      await esperarHasta(() => panel.tarjetas().length === 3, { descripcion: 'las tres tarjetas' });
+      const nombres = () => panel.tarjetas().map((tarjeta) => tarjeta.querySelector('.dispositivo').textContent);
+      assert.deepEqual(nombres(), dispositivos);
+      const [primera, segunda, tercera] = panel.tarjetas();
+      assert.equal(primera.querySelector('.sin-datos-recientes').hidden, true);
+      assert.equal(segunda.querySelector('.mq135').textContent, '0');
+      assert.equal(tercera.querySelector('.sin-datos-recientes').hidden, false);
+      assert.equal(tercera.querySelector('.sin-datos-recientes').textContent, 'Sin datos recientes');
+      assert.equal(tercera.querySelector('.mq135').textContent, '—');
+      assert.equal(panel.$('historial').lastElementChild.lastElementChild.textContent, '—');
+
+      await enviarLectura(lecturaValida({
+        dispositivo: dispositivos[1], capturado_en: new Date(recien.getTime() + 1000).toISOString(), mq135: 42,
+      }));
+      await esperarHasta(() => panel.tarjetas()[1].querySelector('.mq135').textContent === '42', {
+        descripcion: 'la segunda tarjeta se actualiza en su lugar',
+      });
+      assert.deepEqual(nombres(), dispositivos);
     } finally {
       panel.cerrar();
     }
@@ -138,10 +173,7 @@ describe('Panel: estados', () => {
     try {
       await esperarHasta(() => panel.$('espera').hidden === false, { descripcion: 'mensaje de espera' });
 
-      assert.equal(panel.$('temperatura').textContent, '—');
-      assert.equal(panel.$('humedad').textContent, '—');
-      assert.equal(panel.$('dispositivo').textContent, '—');
-      assert.equal(panel.$('fecha').textContent, '—');
+      assert.equal(panel.tarjetas().length, 0);
       assert.equal(panel.$('historial-vacio').hidden, false);
       assert.equal(panel.ventana.document.querySelectorAll('#historial tr').length, 0);
       assert.equal(panel.$('alerta').hidden, true);

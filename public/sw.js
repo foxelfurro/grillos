@@ -2,12 +2,14 @@
 'use strict';
 
 // Cambia la versión cuando cambien los archivos del panel para renovar la caché.
-var CACHE = 'rancho-v1';
+var CACHE = 'rancho-v2';
 var ARCHIVOS = [
   '/',
   '/styles.css',
   '/app.js',
   '/manifest.webmanifest',
+  '/fuentes/Geist.woff2',
+  '/fuentes/GeistMono.woff2',
   '/iconos/icono-192.png',
   '/iconos/insignia-96.png'
 ];

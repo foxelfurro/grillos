@@ -4,23 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Telemetría del rancho</title>
-  <meta name="theme-color" content="#2f7d4f">
+  <meta name="description" content="Temperatura, humedad y calidad del aire de los sensores del rancho, en tiempo real.">
+  <meta name="theme-color" content="#f4f2ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111412" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="light dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="Rancho">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/iconos/icono-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/iconos/apple-touch-icon.png">
+  <link rel="preload" href="/fuentes/Geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <main>
+  <a class="saltar" href="#contenido">Saltar al contenido</a>
+
+  <svg class="iconos-svg" aria-hidden="true" focusable="false">
+    <symbol id="i-termometro" viewBox="0 0 24 24"><path d="M14 14.76V4.5a2 2 0 0 0-4 0v10.26a4 4 0 1 0 4 0Z"/><path d="M12 17.5v-6"/></symbol>
+    <symbol id="i-gota" viewBox="0 0 24 24"><path d="M12 3.5s-6 6.6-6 11a6 6 0 0 0 12 0c0-4.4-6-11-6-11Z"/><path d="M9.2 15.2a2.9 2.9 0 0 0 2.6 2.6"/></symbol>
+    <symbol id="i-aire" viewBox="0 0 24 24"><path d="M3 8.5h10.5a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 12.5h15a3 3 0 1 1-3 3"/><path d="M3 16.5h7"/></symbol>
+    <symbol id="i-campana" viewBox="0 0 24 24"><path d="M6 10a6 6 0 0 1 12 0c0 4.5 1.8 6.2 2.5 7h-17C4.2 16.2 6 14.5 6 10Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></symbol>
+  </svg>
+
+  <main id="contenido">
     <header class="encabezado">
-      <h1>Telemetría del rancho</h1>
-      <p id="conexion" class="conexion">Consultando…</p>
+      <div class="marca">
+        <img class="marca-icono" src="/iconos/icono-192.png" alt="" width="44" height="44">
+        <div>
+          <p class="sobretitulo">Rancho</p>
+          <h1>Telemetría</h1>
+        </div>
+      </div>
+      <p id="conexion" class="conexion" data-estado="cargando">Consultando…</p>
     </header>
 
     <section id="avisos" class="avisos" aria-labelledby="titulo-avisos" hidden>
-      <div>
+      <svg class="avisos-icono" aria-hidden="true"><use href="#i-campana"/></svg>
+      <div class="avisos-texto">
         <h2 id="titulo-avisos">Alertas en este dispositivo</h2>
         <p id="avisos-estado" class="avisos-estado"></p>
       </div>
@@ -29,27 +50,55 @@
 
     <div id="alerta" class="alerta" role="alert" hidden></div>
 
-    <section aria-labelledby="titulo-dispositivos" aria-live="polite">
-      <h2 id="titulo-dispositivos">Lecturas por dispositivo</h2>
-      <div id="dispositivos" class="tarjetas"></div>
-      <p id="espera" class="espera" hidden>Esperando las primeras lecturas…</p>
+    <section class="seccion" aria-labelledby="titulo-dispositivos" aria-live="polite">
+      <div class="seccion-cabeza">
+        <h2 id="titulo-dispositivos">Sensores</h2>
+        <p id="resumen" class="resumen"></p>
+      </div>
+      <div id="dispositivos" class="tarjetas" aria-busy="true">
+        <div class="esqueleto" aria-hidden="true"></div>
+        <div class="esqueleto" aria-hidden="true"></div>
+        <div class="esqueleto" aria-hidden="true"></div>
+      </div>
+      <div id="espera" class="vacio" hidden>
+        <svg aria-hidden="true"><use href="#i-termometro"/></svg>
+        <p><strong>Esperando las primeras lecturas…</strong></p>
+        <p>Los sensores envían datos cada 10 segundos. Aparecerán aquí en cuanto llegue la primera.</p>
+      </div>
     </section>
 
     <template id="plantilla-dispositivo">
       <article class="tarjeta">
-        <h3 class="dispositivo"></h3>
-        <p class="sin-datos-recientes" hidden>Sin datos recientes</p>
+        <header class="tarjeta-cabeza">
+          <span class="punto" aria-hidden="true"></span>
+          <h3 class="dispositivo"></h3>
+          <p class="sin-datos-recientes" hidden>Sin datos recientes</p>
+        </header>
         <dl class="mediciones">
-          <div><dt>Temperatura</dt><dd class="valor temperatura"></dd></div>
-          <div><dt>Humedad</dt><dd class="valor humedad"></dd></div>
-          <div><dt>MQ135</dt><dd class="valor mq135"></dd></div>
+          <div class="medida medida-principal">
+            <dt><svg aria-hidden="true"><use href="#i-termometro"/></svg>Temperatura</dt>
+            <dd class="valor temperatura"></dd>
+            <div class="barra" aria-hidden="true"><span></span></div>
+          </div>
+          <div class="medida">
+            <dt><svg aria-hidden="true"><use href="#i-gota"/></svg>Humedad</dt>
+            <dd class="valor humedad"></dd>
+            <div class="barra" aria-hidden="true"><span></span></div>
+          </div>
+          <div class="medida">
+            <dt><svg aria-hidden="true"><use href="#i-aire"/></svg>Aire · MQ135</dt>
+            <dd class="valor mq135"></dd>
+            <div class="barra" aria-hidden="true"><span></span></div>
+          </div>
         </dl>
         <p class="detalle">Última lectura <time class="fecha"></time></p>
       </article>
     </template>
 
-    <section class="seccion-historial">
-      <h2 id="titulo-historial">Últimas lecturas</h2>
+    <section class="seccion">
+      <div class="seccion-cabeza">
+        <h2 id="titulo-historial">Últimas lecturas</h2>
+      </div>
       <div class="tabla-desplazable" role="region" aria-labelledby="titulo-historial" tabindex="0">
         <table class="historial">
           <thead>
@@ -63,9 +112,13 @@
           </thead>
           <tbody id="historial"></tbody>
         </table>
+        <p id="historial-vacio" class="historial-vacio" hidden>Sin lecturas todavía.</p>
       </div>
-      <p id="historial-vacio" class="espera" hidden>Sin lecturas todavía.</p>
     </section>
+
+    <footer class="pie">
+      <p>Se actualiza cada 10 segundos. Las lecturas se conservan 7 días.</p>
+    </footer>
   </main>
 
   <script src="/app.js"></script>

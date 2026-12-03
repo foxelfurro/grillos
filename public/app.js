@@ -10,9 +10,15 @@
     dispositivos: document.getElementById('dispositivos'),
     plantillaDispositivo: document.getElementById('plantilla-dispositivo'),
     espera: document.getElementById('espera'),
+    resumen: document.getElementById('resumen'),
     historial: document.getElementById('historial'),
     historialVacio: document.getElementById('historial-vacio')
   };
+
+  // Escalas de las barras de nivel. Solo son visuales; las alertas usan sus propios umbrales en el servidor.
+  var ESCALA = { temperatura: [0, 50], humedad: [0, 100], mq135: [0, 1023] };
+
+  var primeraVez = true;
 
   var formatoNumero = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 1 });
   var formatoFecha = new Intl.DateTimeFormat(LOCALE, { dateStyle: 'medium', timeStyle: 'medium' });
@@ -39,10 +45,16 @@
     );
   }
 
+  function nivel(valor, escala) {
+    if (typeof valor !== 'number' || !Number.isFinite(valor)) return 0;
+    return Math.min(1, Math.max(0, (valor - escala[0]) / (escala[1] - escala[0])));
+  }
+
   function mostrarError(mensaje) {
     el.alerta.textContent = mensaje;
     el.alerta.hidden = false;
     el.conexion.textContent = 'Sin conexión con el servidor';
+    el.conexion.dataset.estado = 'error';
   }
 
   function ocultarError() {
@@ -52,8 +64,17 @@
 
   function pintarDispositivos(lecturas) {
     var tarjetas = document.createDocumentFragment();
-    lecturas.forEach(function (lectura) {
+    var sinDatos = 0;
+    lecturas.forEach(function (lectura, i) {
       var tarjeta = el.plantillaDispositivo.content.cloneNode(true);
+      var articulo = tarjeta.querySelector('.tarjeta');
+      articulo.classList.toggle('sin-datos', Boolean(lectura.sin_datos_recientes));
+      articulo.style.setProperty('--i', String(i));
+      if (lectura.sin_datos_recientes) sinDatos += 1;
+      ['temperatura', 'humedad', 'mq135'].forEach(function (campo) {
+        var barra = tarjeta.querySelector('.' + campo).parentNode.querySelector('.barra span');
+        barra.style.setProperty('--nivel', String(nivel(lectura[campo], ESCALA[campo])));
+      });
       tarjeta.querySelector('.dispositivo').textContent = lectura.dispositivo;
       tarjeta.querySelector('.temperatura').textContent = numeroOGuion(lectura.temperatura, ' °C');
       tarjeta.querySelector('.humedad').textContent = numeroOGuion(lectura.humedad, ' %');
@@ -64,8 +85,20 @@
       fecha.textContent = formatearFecha(lectura.capturado_en);
       tarjetas.appendChild(tarjeta);
     });
+    el.dispositivos.classList.toggle('entrando', primeraVez);
     el.dispositivos.replaceChildren(tarjetas);
+    el.dispositivos.removeAttribute('aria-busy');
     el.espera.hidden = lecturas.length > 0;
+    primeraVez = false;
+
+    if (lecturas.length === 0) {
+      el.resumen.textContent = '';
+    } else {
+      var activos = lecturas.length - sinDatos;
+      el.resumen.textContent =
+        activos + (activos === 1 ? ' activo' : ' activos') +
+        (sinDatos > 0 ? ' · ' + sinDatos + ' sin datos recientes' : '');
+    }
   }
 
   function pintarHistorial(lecturas) {
@@ -104,6 +137,7 @@
         pintarHistorial(historial);
         ocultarError();
         el.conexion.textContent = 'Actualizado ' + new Date().toLocaleTimeString(LOCALE);
+        el.conexion.dataset.estado = 'ok';
       })
       .catch(function (err) {
         mostrarError('No se pudo consultar el servidor: ' + err.message + '. Reintentando…');

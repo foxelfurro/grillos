@@ -14,3 +14,10 @@ services:
         sync: false
       - key: INGEST_TOKEN
         generateValue: true
+      # Alertas push: pega las claves de "npm run vapid" y tu correo como mailto:tu@correo.com
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false

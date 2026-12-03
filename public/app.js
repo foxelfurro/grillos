@@ -118,4 +118,160 @@
   }
 
   ciclo();
+
+  // ---------------------------------------------------------------------------
+  // PWA y alertas push
+  // ---------------------------------------------------------------------------
+
+  var avisos = {
+    seccion: document.getElementById('avisos'),
+    estado: document.getElementById('avisos-estado'),
+    boton: document.getElementById('avisos-boton')
+  };
+  var accionAvisos = null;
+
+  function mostrarAvisos(texto, boton) {
+    avisos.seccion.hidden = false;
+    avisos.estado.textContent = texto;
+    avisos.boton.disabled = false;
+    if (boton) {
+      avisos.boton.textContent = boton.texto;
+      avisos.boton.classList.toggle('secundario', Boolean(boton.secundario));
+      avisos.boton.hidden = false;
+      accionAvisos = boton.accion;
+    } else {
+      avisos.boton.hidden = true;
+      accionAvisos = null;
+    }
+  }
+
+  avisos.boton.addEventListener('click', function () {
+    if (!accionAvisos) return;
+    avisos.boton.disabled = true;
+    accionAvisos();
+  });
+
+  // La clave VAPID llega en base64url; pushManager.subscribe() la necesita en bytes.
+  function claveEnBytes(base64url) {
+    var relleno = '='.repeat((4 - (base64url.length % 4)) % 4);
+    var binario = window.atob((base64url + relleno).replace(/-/g, '+').replace(/_/g, '/'));
+    var bytes = new Uint8Array(binario.length);
+    for (var i = 0; i < binario.length; i += 1) bytes[i] = binario.charCodeAt(i);
+    return bytes;
+  }
+
+  function bytesEnBase64url(buffer) {
+    var binario = String.fromCharCode.apply(null, new Uint8Array(buffer));
+    return window.btoa(binario).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function enviarSuscripcion(metodo, cuerpo) {
+    return fetch('/api/push/suscripciones', {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cuerpo)
+    }).then(function (respuesta) {
+      if (!respuesta.ok && respuesta.status !== 204) {
+        return respuesta.json().catch(function () { return {}; }).then(function (datos) {
+          throw new Error(datos.error || 'HTTP ' + respuesta.status);
+        });
+      }
+    });
+  }
+
+  function pedirPermiso() {
+    // Safari antiguo usa callback en lugar de promesa.
+    return new Promise(function (resolver) {
+      var resultado = window.Notification.requestPermission(resolver);
+      if (resultado && typeof resultado.then === 'function') resultado.then(resolver);
+    });
+  }
+
+  function configurarAvisos(registro, claveServidor) {
+    function pintar(suscripcion) {
+      if (window.Notification.permission === 'denied') {
+        mostrarAvisos('Las notificaciones están bloqueadas para este sitio. Actívalas en los ajustes del navegador.');
+      } else if (suscripcion) {
+        mostrarAvisos('Activas: recibirás un aviso si sube la temperatura o la humedad, o si un sensor deja de reportar.', {
+          texto: 'Desactivar',
+          secundario: true,
+          accion: desactivar
+        });
+      } else {
+        mostrarAvisos('Recibe un aviso en este dispositivo cuando un sensor pase el límite o deje de reportar.', {
+          texto: 'Activar alertas',
+          accion: activar
+        });
+      }
+    }
+
+    function fallo(err) {
+      registro.pushManager.getSubscription().then(pintar);
+      avisos.estado.textContent = 'No se pudieron cambiar las alertas: ' + err.message;
+    }
+
+    function activar() {
+      pedirPermiso()
+        .then(function (permiso) {
+          if (permiso !== 'granted') return null;
+          return registro.pushManager
+            .subscribe({ userVisibleOnly: true, applicationServerKey: claveEnBytes(claveServidor) })
+            .then(function (suscripcion) {
+              return enviarSuscripcion('POST', suscripcion.toJSON()).then(function () { return suscripcion; });
+            });
+        })
+        .then(pintar)
+        .catch(fallo);
+    }
+
+    function desactivar() {
+      registro.pushManager
+        .getSubscription()
+        .then(function (suscripcion) {
+          if (!suscripcion) return null;
+          var endpoint = suscripcion.endpoint;
+          return suscripcion.unsubscribe().then(function () {
+            return enviarSuscripcion('DELETE', { endpoint: endpoint });
+          });
+        })
+        .then(function () { pintar(null); })
+        .catch(fallo);
+    }
+
+    registro.pushManager.getSubscription().then(function (suscripcion) {
+      // Si el servidor cambió de claves, la suscripción vieja ya no sirve.
+      var claveActual = suscripcion && suscripcion.options && suscripcion.options.applicationServerKey;
+      if (claveActual && bytesEnBase64url(claveActual) !== claveServidor.replace(/=+$/, '')) {
+        return suscripcion.unsubscribe().then(function () { pintar(null); });
+      }
+      pintar(suscripcion);
+      // Vuelve a registrar la suscripción por si el servidor la había borrado.
+      if (suscripcion) enviarSuscripcion('POST', suscripcion.toJSON()).catch(function () {});
+    });
+  }
+
+  function iniciarPwa() {
+    if (!('serviceWorker' in navigator)) return;
+
+    navigator.serviceWorker.register('/sw.js').then(function (registro) {
+      var esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      var instalada = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+      if (!('PushManager' in window) || !('Notification' in window)) {
+        if (esIOS && !instalada) {
+          mostrarAvisos('Para recibir alertas en iPhone, instala primero la app: toca Compartir y luego "Agregar a inicio". Ábrela desde el ícono.');
+        }
+        return;
+      }
+
+      consultarJSON('/api/push/clave')
+        .then(function (datos) { configurarAvisos(registro, datos.clave); })
+        .catch(function () { /* El servidor no tiene alertas configuradas: no se muestra la sección. */ });
+    }).catch(function (err) {
+      console.warn('No se pudo registrar el service worker:', err);
+    });
+  }
+
+  iniciarPwa();
 })();

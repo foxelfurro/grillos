@@ -6,17 +6,25 @@ const express = require('express');
 const { crearVerificadorToken, requerirToken } = require('./auth');
 const { validarLectura } = require('./validacion');
 const { insertarLectura, ultimaLectura, listarHistorial, ultimasPorDispositivo } = require('./lecturas');
+const { validarSuscripcion, guardarSuscripcion, borrarSuscripcion } = require('./push');
 
 // Una lectura válida ocupa unos 200 bytes; 1 KB deja margen de sobra.
 const TAMANO_MAX_CUERPO = '1kb';
+// Una suscripción push ocupa unos 500 bytes.
+const TAMANO_MAX_SUSCRIPCION = '4kb';
+
+const NOTIFICADOR_APAGADO = { habilitado: false, clavePublica: null, enviar: async () => 0 };
+const ALERTAS_APAGADAS = { procesarLectura: async () => {} };
 
 /**
  * Construye la aplicación Express.
  * @param {object} opciones
  * @param {import('pg').Pool} opciones.db  Pool de PostgreSQL (o algo con .query()).
  * @param {string} opciones.ingestToken    Token Bearer que solo conocen el puente y el servidor.
+ * @param {object} [opciones.notificador]  Resultado de crearNotificador(); sin él, push queda apagado.
+ * @param {object} [opciones.alertas]      Resultado de crearAlertas(); evalúa cada lectura nueva.
  */
-function crearApp({ db, ingestToken }) {
+function crearApp({ db, ingestToken, notificador = NOTIFICADOR_APAGADO, alertas = ALERTAS_APAGADAS }) {
   const app = express();
   app.disable('x-powered-by');
 
@@ -53,10 +61,18 @@ function crearApp({ db, ingestToken }) {
       const { creada } = await insertarLectura(db, resultado.valor);
       console.log(`Lectura ${resultado.valor.id} ${creada ? 'guardada' : 'duplicada (ignorada)'}`);
 
-      return res.status(creada ? 201 : 200).json({
+      res.status(creada ? 201 : 200).json({
         id: resultado.valor.id,
         estado: creada ? 'guardada' : 'duplicada',
       });
+
+      // Las alertas se evalúan después de responder: un fallo al notificar
+      // no debe hacer que el puente reintente una lectura ya guardada.
+      if (creada) {
+        alertas.procesarLectura(resultado.valor).catch((err) => {
+          console.error('Falló la evaluación de alertas:', err.message);
+        });
+      }
     }
   );
 
@@ -73,7 +89,40 @@ function crearApp({ db, ingestToken }) {
     res.json(await ultimasPorDispositivo(db));
   });
 
-  // Panel estático: index.html, app.js y styles.css.
+  // Notificaciones push: el panel pide la clave pública y registra la suscripción del navegador.
+  app.get('/api/push/clave', (req, res) => {
+    if (!notificador.habilitado) {
+      return res.status(503).json({ error: 'Las alertas push no están configuradas en el servidor.' });
+    }
+    return res.json({ clave: notificador.clavePublica });
+  });
+
+  const jsonSuscripcion = express.json({ limit: TAMANO_MAX_SUSCRIPCION, strict: true });
+
+  app.post('/api/push/suscripciones', jsonSuscripcion, async (req, res) => {
+    if (!notificador.habilitado) {
+      return res.status(503).json({ error: 'Las alertas push no están configuradas en el servidor.' });
+    }
+    const resultado = validarSuscripcion(req.body);
+    if (!resultado.ok) {
+      return res.status(400).json({ error: resultado.error });
+    }
+    if (!(await guardarSuscripcion(db, resultado.valor))) {
+      return res.status(409).json({ error: 'Se alcanzó el máximo de dispositivos con alertas.' });
+    }
+    return res.status(201).json({ estado: 'suscrita' });
+  });
+
+  app.delete('/api/push/suscripciones', jsonSuscripcion, async (req, res) => {
+    const endpoint = req.body && req.body.endpoint;
+    if (typeof endpoint !== 'string' || endpoint.length > 1024) {
+      return res.status(400).json({ error: 'endpoint inválido.' });
+    }
+    await borrarSuscripcion(db, endpoint);
+    return res.status(204).end();
+  });
+
+  // Panel estático: index.html, app.js, styles.css, la PWA (manifest, sw.js) y los íconos.
   app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html' }));
 
   app.use('/api', (req, res) => {

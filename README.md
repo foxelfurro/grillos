@@ -31,7 +31,11 @@ src/auth.js                         Comparación del token Bearer
 src/lecturas.js                     Consultas SQL parametrizadas
 src/db.js                           Conexión por link (DATABASE_URL), TLS automático
 src/migrate.js                      Migraciones (npm run migrate)
+src/push.js                         Suscripciones y envío de notificaciones Web Push
+src/alertas.js                      Reglas de alerta: temperatura, humedad y dispositivo sin datos
 public/                             Panel: index.html, styles.css, app.js
+public/manifest.webmanifest, sw.js  PWA: instalación, uso sin conexión y recepción de notificaciones
+public/iconos/                      Íconos de la app
 tests/                              Pruebas con node:test (API y panel en jsdom)
 render.yaml                         Blueprint opcional para Render
 ```
@@ -44,6 +48,11 @@ render.yaml                         Blueprint opcional para Render
 | `INGEST_TOKEN` | Sí | Token Bearer para `POST /api/lecturas`. Mínimo 32 caracteres. Genera uno con `openssl rand -hex 32`. |
 | `DATABASE_SSL` | No | Normalmente no se define: TLS se activa solo con el link de Neon y se desactiva en `localhost`. `true`/`false` lo fuerzan. |
 | `PORT` | No | Puerto HTTP. Render lo asigna solo. Por defecto `3000`. |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | No | Claves de Web Push. Genéralas una vez con `npm run vapid`. Sin ellas, las alertas quedan apagadas. |
+| `VAPID_SUBJECT` | Con las claves VAPID | Contacto para los servicios push: `mailto:tu@correo.com` o una URL `https://`. |
+| `ALERTA_TEMP_MAX` | No | Temperatura que dispara la alerta, en °C. Por defecto `30`. |
+| `ALERTA_HUM_MAX` | No | Humedad que dispara la alerta, en %. Por defecto `70`. |
+| `ALERTA_SIN_DATOS_MIN` | No | Minutos sin lecturas para avisar que un dispositivo dejó de reportar. Por defecto `5`. |
 | `TEST_DATABASE_URL` | Solo pruebas | Base o rama dedicada para `npm test`. Las pruebas vacían la tabla `lecturas`. |
 
 ## Contrato de ingesta
@@ -174,6 +183,30 @@ Para configurar el puente de la Raspberry Pi, entrega:
 - **Nombre de la variable del token:** `INGEST_TOKEN`. El valor se copia desde Render (*Environment* del Web Service). Se entrega por un canal privado y nunca se publica en el repositorio ni en el panel.
 
 Mientras la lectura siga guardada, reenviar su UUID devuelve `200`. Si ya caducó y se eliminó, el puente puede volver a ingresarla como una lectura nueva.
+
+## App instalable (PWA) y alertas
+
+El panel se puede instalar como app en el teléfono y recibir notificaciones aunque esté cerrado.
+
+**Activar en el servidor:**
+
+1. En tu computadora ejecuta `npm run vapid` una sola vez. Imprime una *Public Key* y una *Private Key*.
+2. En Render, en *Environment* del Web Service, agrega `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` y `VAPID_SUBJECT` (por ejemplo `mailto:tu@correo.com`). Guarda las claves: si las cambias, cada teléfono tiene que volver a activar las alertas.
+3. Al reiniciar, el log muestra `Alertas push activas: ...`.
+
+**Instalar y activar en el teléfono:**
+
+- **Android (Chrome):** abre la URL del servicio, menú ⋮ → *Instalar app* (o *Agregar a pantalla principal*). En el panel pulsa **Activar alertas** y acepta el permiso.
+- **iPhone (iOS 16.4 o posterior):** abre la URL en **Safari**, toca Compartir → *Agregar a inicio*, abre la app **desde el ícono** y pulsa **Activar alertas**. En iPhone las notificaciones solo funcionan con la app instalada.
+
+**Qué avisa:** una notificación cuando la temperatura llega a `ALERTA_TEMP_MAX` o la humedad a `ALERTA_HUM_MAX`, y otra cuando vuelven a la normalidad. Igual que el firmware, se usa histéresis: la alerta se apaga cuando el valor baja 1.5 °C (temperatura) o 5 % (humedad) del límite, así que no llega un aviso cada 10 s. También avisa si un dispositivo pasa `ALERTA_SIN_DATOS_MIN` minutos sin enviar lecturas, y cuando vuelve a enviarlas. El estado de cada alerta se guarda en la tabla `alertas_estado`, así que un reinicio no repite avisos. Las lecturas atrasadas que el puente reenvía después de un corte se guardan, pero no disparan alertas.
+
+**Límites que conviene conocer:**
+
+- Si se cae el internet del rancho, el servidor no recibe lecturas y no puede avisar de temperatura alta. Lo que sí llega es el aviso de *dispositivo sin datos*.
+- En el plan gratuito, Render suspende el servicio tras 15 minutos sin tráfico. Si el puente deja de enviar, el servicio puede dormirse antes de mandar el aviso de *sin datos*. Para que ese aviso sea confiable, usa un plan de pago o un monitor externo que consulte `/health` cada pocos minutos.
+
+Endpoints que usa el panel: `GET /api/push/clave` (clave pública; `503` si las alertas están apagadas), `POST /api/push/suscripciones` (guarda la suscripción del navegador; solo acepta servicios push de Google, Apple, Mozilla y Microsoft, con un máximo de 200) y `DELETE /api/push/suscripciones` (la elimina).
 
 ## Retención de lecturas
 

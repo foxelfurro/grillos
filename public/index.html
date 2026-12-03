@@ -2,8 +2,14 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Telemetría del rancho</title>
+  <meta name="theme-color" content="#2f7d4f">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Rancho">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/iconos/icono-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/iconos/apple-touch-icon.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -12,6 +18,14 @@
       <h1>Telemetría del rancho</h1>
       <p id="conexion" class="conexion">Consultando…</p>
     </header>
+
+    <section id="avisos" class="avisos" aria-labelledby="titulo-avisos" hidden>
+      <div>
+        <h2 id="titulo-avisos">Alertas en este dispositivo</h2>
+        <p id="avisos-estado" class="avisos-estado"></p>
+      </div>
+      <button id="avisos-boton" class="boton" type="button" hidden></button>
+    </section>
 
     <div id="alerta" class="alerta" role="alert" hidden></div>
 

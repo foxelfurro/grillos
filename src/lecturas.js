@@ -4,6 +4,24 @@
 const COLUMNAS = 'id, dispositivo, capturado_en, recibido_en, temperatura, humedad, mq135';
 const LIMITE_HISTORIAL = 20;
 
+// Recorre el índice (dispositivo, capturado_en DESC, id DESC): una lectura por dispositivo.
+const CTE_ULTIMAS = `WITH RECURSIVE ultimas AS (
+       (SELECT ${COLUMNAS}
+          FROM lecturas
+         ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
+         LIMIT 1)
+       UNION ALL
+       SELECT siguiente.*
+         FROM ultimas anterior
+         CROSS JOIN LATERAL (
+           SELECT ${COLUMNAS}
+             FROM lecturas
+            WHERE dispositivo COLLATE "C" > anterior.dispositivo COLLATE "C"
+            ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
+            LIMIT 1
+         ) siguiente
+     )`;
+
 /**
  * Inserta una lectura. Si el UUID ya existe no cambia nada y devuelve
  * creada=false. ON CONFLICT lo resuelve en la base, así que es seguro
@@ -52,22 +70,7 @@ async function listarHistorial(db) {
 /** Busca el primer registro de cada dispositivo y salta al siguiente nombre. */
 async function ultimasPorDispositivo(db) {
   const { rows } = await db.query(
-    `WITH RECURSIVE ultimas AS (
-       (SELECT ${COLUMNAS}
-          FROM lecturas
-         ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
-         LIMIT 1)
-       UNION ALL
-       SELECT siguiente.*
-         FROM ultimas anterior
-         CROSS JOIN LATERAL (
-           SELECT ${COLUMNAS}
-             FROM lecturas
-            WHERE dispositivo COLLATE "C" > anterior.dispositivo COLLATE "C"
-            ORDER BY dispositivo COLLATE "C", capturado_en DESC, id DESC
-            LIMIT 1
-         ) siguiente
-     )
+    `${CTE_ULTIMAS}
      SELECT ${COLUMNAS},
             capturado_en < statement_timestamp() - INTERVAL '60 seconds' AS sin_datos_recientes
        FROM ultimas
@@ -76,4 +79,27 @@ async function ultimasPorDispositivo(db) {
   return rows;
 }
 
-module.exports = { insertarLectura, ultimaLectura, listarHistorial, ultimasPorDispositivo, LIMITE_HISTORIAL };
+/**
+ * Dispositivos cuya última lectura tiene más de `minutos` de antigüedad,
+ * según el reloj de PostgreSQL.
+ */
+async function dispositivosSinDatos(db, minutos) {
+  const { rows } = await db.query(
+    `${CTE_ULTIMAS}
+     SELECT dispositivo, capturado_en
+       FROM ultimas
+      WHERE capturado_en < statement_timestamp() - make_interval(secs => $1::double precision * 60)
+      ORDER BY dispositivo COLLATE "C"`,
+    [minutos]
+  );
+  return rows;
+}
+
+module.exports = {
+  insertarLectura,
+  ultimaLectura,
+  listarHistorial,
+  ultimasPorDispositivo,
+  dispositivosSinDatos,
+  LIMITE_HISTORIAL,
+};

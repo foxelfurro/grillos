@@ -13,6 +13,7 @@
 
 body {
   margin: 0;
+  -webkit-tap-highlight-color: transparent;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background: var(--fondo);
   color: var(--texto);
@@ -23,6 +24,9 @@ main {
   max-width: 880px;
   margin: 0 auto;
   padding: 1.5rem 1rem 3rem;
+  /* En la app instalada, el contenido no queda bajo la muesca ni la barra de inicio. */
+  padding-top: max(1.5rem, env(safe-area-inset-top));
+  padding-bottom: max(3rem, env(safe-area-inset-bottom));
 }
 
 .encabezado {
@@ -46,6 +50,37 @@ h2 { font-size: 1rem; font-weight: 600; color: var(--secundario); margin: 0 0 0.
   margin-bottom: 1rem;
   font-weight: 500;
 }
+
+.avisos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: var(--tarjeta);
+  border: 1px solid var(--borde);
+  border-radius: 12px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+.avisos h2 { margin: 0; color: var(--texto); }
+.avisos-estado { color: var(--secundario); font-size: 0.875rem; margin: 0.15rem 0 0; }
+
+.boton {
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: var(--acento);
+  border: none;
+  border-radius: 8px;
+  padding: 0.6rem 1rem;
+  min-height: 44px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.boton.secundario { color: var(--acento); background: transparent; border: 1px solid var(--acento); }
+.boton:disabled { opacity: 0.6; cursor: progress; }
+.boton:focus-visible { outline: 3px solid #9cc9ad; outline-offset: 2px; }
 
 .tarjetas {
   display: grid;
